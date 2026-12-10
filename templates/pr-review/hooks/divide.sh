@@ -7,36 +7,27 @@
 # Gate law, same as prove: exit 0 means "feedback produced" (or
 # "accept: none to produce"), NOT "accepted" — merge.sh owns that
 # exit. Every source agent named by the authoring trace receives
-# EVERY blocked finding; a human PR (no trace) routes all findings
-# to feedback/author.md.
+# EVERY blocked finding — as ONE FIX LIST (data/review/fix-plan.json):
+# an item per root cause (hooks/lib/cluster.mjs), every finding it
+# merged inside it; verdict.json keeps each finding on its own.
+# A human PR (no trace) routes the list to feedback/author.md.
 set -euo pipefail
 prog="$(cd "$(dirname "$0")/.." && pwd)"
-NODE_TEST_CONTEXT= PROG="$prog" node <<'EOF'
-const fs = require("node:fs")
-const path = require("node:path")
+NODE_TEST_CONTEXT= PROG="$prog" node --input-type=module <<'EOF'
+import fs from "node:fs"
+import path from "node:path"
+import { pathToFileURL } from "node:url"
 const prog = process.env.PROG
 const err = (m) => { console.error(`divide: ${m}`); process.exit(1) }
-const v = JSON.parse(fs.readFileSync(path.join(prog, "data", "review", "verdict.json"), "utf8"))
+const data = path.join(prog, "data", "review")
+const v = JSON.parse(fs.readFileSync(path.join(data, "verdict.json"), "utf8"))
 const fbDir = path.join(prog, "feedback")
-
-const render = (b) => [
-  `## ${b.id} — ${b.severity} (${b.lens})`,
-  "",
-  `- **claim**: ${b.claim}`,
-  `- **location**: ${b.location?.file ?? "?"}${b.location?.line_start ? ":" + b.location.line_start : ""}`,
-  b.invariant ? `- **invariant**: ${b.invariant}` : "",
-  `- **scenario**: ${b.scenario ?? ""}`,
-  `- **repro**: \`${b.repro?.command ?? "node --test " + (b.repro?.test_path ?? "?")}\` — expected failure: ${b.repro?.expected_failure ?? "?"}`,
-  b.fix_guarantee ? `- **fix guarantee**: ${b.fix_guarantee}` : "",
-  `- **outcome**: ${b.outcome ?? ""}`,
-  "",
-  "ADOPT: copy the repro test into the repo's own suite with the fix, assertion intact.",
-  "",
-].filter((x) => x !== "").join("\n")
+const planFile = path.join(data, "fix-plan.json")
 
 if (v.verdict === "accept") {
   const residue = fs.existsSync(fbDir) ? fs.readdirSync(fbDir).length : 0
   if (residue > 0) err(`verdict is accept but feedback/ holds ${residue} file(s) — accepted PRs get no refine round`)
+  fs.writeFileSync(planFile, "[]\n")
   const adopt = (v.adopt ?? []).map((a) => a.id)
   console.log(`divide: accept — no feedback${adopt.length ? `; adopt[] handover: ${adopt.join(", ")}` : ""}`)
   process.exit(0)
@@ -51,13 +42,43 @@ const parties = fs.existsSync(traceUnits)
 const names = parties.length > 0 ? parties : ["author"]
 const legal = new Set([...v.blocked.map((b) => b.id), ...(v.adopt ?? []).map((a) => a.id)])
 
+// THE FIX LIST: the plan is what every party file renders from
+const { clusterBlocked } = await import(pathToFileURL(path.join(prog, "hooks", "lib", "cluster.mjs")).href)
+const plan = clusterBlocked(v.blocked)
+const carried = plan.flatMap((it) => it.findings).sort()
+if (JSON.stringify(carried) !== JSON.stringify(v.blocked.map((b) => b.id).sort())) err("the fix plan does not carry every blocked finding exactly once — this is a divide bug, report it")
+fs.writeFileSync(planFile, JSON.stringify(plan, null, 2) + "\n")
+const byId = new Map(v.blocked.map((b) => [b.id, b]))
+
+const render = (b) => [
+  `### ${b.id} — ${b.severity} (${b.lens})`,
+  "",
+  `- **claim**: ${b.claim}`,
+  `- **location**: ${b.location?.file ?? "?"}${b.location?.line_start ? ":" + b.location.line_start : ""}`,
+  ...(b.invariant ? [`- **invariant**: ${b.invariant}`] : []),
+  `- **scenario**: ${b.scenario ?? ""}`,
+  `- **repro**: \`${b.repro?.command ?? "node --test " + (b.repro?.test_path ?? "?")}\` — expected failure: ${b.repro?.expected_failure ?? "?"}`,
+  ...(b.fix_guarantee ? [`- **fix guarantee**: ${b.fix_guarantee}`] : []),
+  `- **outcome**: ${b.outcome ?? ""}`,
+  "",
+].join("\n")
+
+const item = (it) => [
+  `## ${it.item} — ${it.severity} — ${it.file || "?"}:${it.line || "?"} — ${it.findings.length} finding(s): ${it.findings.join(", ")}`,
+  "",
+  ...(it.findings.length > 1 ? [`ONE root cause: fix it ONCE, then answer every finding below by its id.`, ""] : []),
+  ...it.findings.map((id) => render(byId.get(id))),
+  "ADOPT: copy each repro test into the repo's own suite with the fix, assertion intact.",
+  "",
+].join("\n")
+
 fs.mkdirSync(fbDir, { recursive: true })
 const body = [
   "# Review feedback — broadcast",
   "",
-  `Every blocked finding from the review is below, verbatim — ALL of it is yours (broadcast ruling, 2026-11-05: no division; read all of it, fix what is yours, answer the rest with a recorded rejection).`,
+  `Every blocked finding from the review is below — ALL of it is yours (broadcast ruling, 2026-11-05: no division) — as ONE FIX LIST: ${plan.length} item(s), one per root cause, worst first. Fix each item once; answer every finding by its id (fix what is yours, reject the rest with a recorded reason).`,
   "",
-  ...v.blocked.map(render),
+  ...plan.map(item),
 ].join("\n")
 
 for (const name of names) fs.writeFileSync(path.join(fbDir, `${name}.md`), body)
@@ -85,5 +106,5 @@ for (const name of names) {
     if (!legal.has(m[0])) err(`${name}.md mentions ${m[0]} which is neither blocked nor adoptable — feedback never invents`)
   }
 }
-console.log(`divide: reject — broadcast ${v.blocked.length} blocked finding(s) to ${names.length} party file(s): ${names.join(", ")}`)
+console.log(`divide: reject — broadcast ${v.blocked.length} blocked finding(s) to ${names.length} party file(s): ${names.join(", ")}; fix plan: ${plan.length} item(s)`)
 EOF
