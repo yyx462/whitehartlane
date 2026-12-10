@@ -5,21 +5,28 @@ import test from "node:test"
 import { commentLines, langOf, resolveFiles, scanFiles } from "../skills/delete-comment/count-comments.mjs"
 
 const ROOT = join(import.meta.dirname, "..")
-const BUDGET = "test/review-bench/comment-budget.json"
 const COUNTER = "skills/delete-comment/count-comments.mjs"
 
-test("comment budget: the review bench's code carries no more comment lines than its budget", () => {
-  const { scope, maxCommentLines }: { scope: string[]; maxCommentLines: number } = JSON.parse(readFileSync(join(ROOT, BUDGET), "utf8"))
-  for (const entry of scope) {
-    assert.ok(resolveFiles([entry], { cwd: ROOT }).length > 0, `${BUDGET}: scope entry ${entry} matches no file — the budget would hold vacuously; point it where the code moved`)
+test("comment budget: every comment-budget.json holds its section to no more comment lines than it says", () => {
+  const budgets = resolveFiles(["**/comment-budget.json"], { cwd: ROOT })
+  assert.ok(budgets.length > 0, "no comment-budget.json anywhere under the repo — the ratchet holds nothing")
+  for (const budget of budgets) {
+    const { scope, maxCommentLines }: { scope: string[]; maxCommentLines: number } = JSON.parse(readFileSync(join(ROOT, budget), "utf8"))
+    assert.ok(Array.isArray(scope) && scope.length > 0 && Number.isInteger(maxCommentLines), `${budget}: wants { "scope": [globs], "maxCommentLines": N }`)
+    for (const entry of scope) {
+      assert.ok(resolveFiles([entry], { cwd: ROOT }).length > 0, `${budget}: scope entry ${entry} matches no file — the budget would hold vacuously; point it where the code moved`)
+    }
+    const { files } = scanFiles(scope, { cwd: ROOT })
+    const count = files.reduce((n, f) => n + f.lines.length, 0)
+    const carried = files.filter((f) => f.lines.length > 0).map((f) => `${f.file}: ${f.lines.length}`)
+    assert.ok(
+      count <= maxCommentLines,
+      `comment budget exceeded: ${budget} — ${count} comment lines > maxCommentLines ${maxCommentLines}
+${carried.join("\n")}
+See them: node ${COUNTER} --lines ${scope.join(" ")}
+Then delete or relocate them (a decision record → an ADR, an excuse → an issue) and lower "maxCommentLines" in ${budget} to the new count — never raise it.`,
+    )
   }
-  const { files } = scanFiles(scope, { cwd: ROOT })
-  const count = files.reduce((n, f) => n + f.lines.length, 0)
-  const carried = files.filter((f) => f.lines.length > 0).map((f) => `${f.file}: ${f.lines.length}`)
-  assert.ok(
-    count <= maxCommentLines,
-    `comment budget exceeded: ${count} comment lines > maxCommentLines ${maxCommentLines}\n${carried.join("\n")}\nSee them: node ${COUNTER} --lines ${scope.join(" ")}\nThen delete or relocate them (a decision record → an ADR, an excuse → an issue) and lower "maxCommentLines" in ${BUDGET} to the new count — never raise it.`,
-  )
 })
 
 test("the counter: a comment marker inside a string, a template, a regex or a heredoc body is not a comment, and a shebang is not one either", () => {
