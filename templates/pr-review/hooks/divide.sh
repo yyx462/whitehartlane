@@ -40,31 +40,33 @@ const parties = fs.existsSync(traceUnits)
   ? fs.readdirSync(traceUnits).filter((d) => fs.statSync(path.join(traceUnits, d)).isDirectory())
   : []
 const names = parties.length > 0 ? parties : ["author"]
-const legal = new Set([...v.blocked.map((b) => b.id), ...(v.adopt ?? []).map((a) => a.id)])
 
 // THE FIX LIST: the plan is what every party file renders from
-const { clusterBlocked } = await import(pathToFileURL(path.join(prog, "hooks", "lib", "cluster.mjs")).href)
+const { clusterBlocked, feedbackDefect } = await import(pathToFileURL(path.join(prog, "hooks", "lib", "cluster.mjs")).href)
 const plan = clusterBlocked(v.blocked)
+const blockedIds = v.blocked.map((b) => b.id)
 const carried = plan.flatMap((it) => it.findings).sort()
-if (JSON.stringify(carried) !== JSON.stringify(v.blocked.map((b) => b.id).sort())) err("the fix plan does not carry every blocked finding exactly once — this is a divide bug, report it")
+if (JSON.stringify(carried) !== JSON.stringify([...blockedIds].sort())) err("the fix plan does not carry every blocked finding exactly once — this is a divide bug, report it")
 fs.writeFileSync(planFile, JSON.stringify(plan, null, 2) + "\n")
 const byId = new Map(v.blocked.map((b) => [b.id, b]))
 
+// free text is ONE line: a line starting with "##" is then always a header
+const oneLine = (x) => String(x ?? "").replace(/\s+/g, " ")
 const render = (b) => [
-  `### ${b.id} — ${b.severity} (${b.lens})`,
+  `### ${b.id} — ${oneLine(b.severity)} (${oneLine(b.lens)})`,
   "",
-  `- **claim**: ${b.claim}`,
-  `- **location**: ${b.location?.file ?? "?"}${b.location?.line_start ? ":" + b.location.line_start : ""}`,
-  ...(b.invariant ? [`- **invariant**: ${b.invariant}`] : []),
-  `- **scenario**: ${b.scenario ?? ""}`,
-  `- **repro**: \`${b.repro?.command ?? "node --test " + (b.repro?.test_path ?? "?")}\` — expected failure: ${b.repro?.expected_failure ?? "?"}`,
-  ...(b.fix_guarantee ? [`- **fix guarantee**: ${b.fix_guarantee}`] : []),
-  `- **outcome**: ${b.outcome ?? ""}`,
+  `- **claim**: ${oneLine(b.claim)}`,
+  `- **location**: ${oneLine(b.location?.file) || "?"}${b.location?.line_start ? ":" + b.location.line_start : ""}`,
+  ...(b.invariant ? [`- **invariant**: ${oneLine(b.invariant)}`] : []),
+  `- **scenario**: ${oneLine(b.scenario)}`,
+  `- **repro**: \`${oneLine(b.repro?.command ?? "node --test " + (b.repro?.test_path ?? "?"))}\` — expected failure: ${oneLine(b.repro?.expected_failure) || "?"}`,
+  ...(b.fix_guarantee ? [`- **fix guarantee**: ${oneLine(b.fix_guarantee)}`] : []),
+  `- **outcome**: ${oneLine(b.outcome)}`,
   "",
 ].join("\n")
 
 const item = (it) => [
-  `## ${it.item} — ${it.severity} — ${it.file || "?"}:${it.line || "?"} — ${it.findings.length} finding(s): ${it.findings.join(", ")}`,
+  `## ${it.item} — ${oneLine(it.severity)} — ${oneLine(it.file) || "?"}:${it.line || "?"} — ${it.findings.length} finding(s): ${it.findings.join(", ")}`,
   "",
   ...(it.findings.length > 1 ? [`ONE root cause: fix it ONCE, then answer every finding below by its id.`, ""] : []),
   ...it.findings.map((id) => render(byId.get(id))),
@@ -94,17 +96,13 @@ const map = [
 fs.writeFileSync(path.join(fbDir, "MAP.md"), map)
 
 // self-verify (the old divide-check law, folded into the producer
-// because the producer is deterministic now): every blocked finding
-// in EVERY party file, MAP present, nothing invented
+// because the producer is deterministic now), READ BACK from the
+// files: MAP present, and in EVERY party file every blocked finding
+// has its block and no other id is named — header lines only
 if (!fs.existsSync(path.join(fbDir, "MAP.md"))) err("MAP.md missing — the broadcast must carry its evidence")
 for (const name of names) {
-  const text = fs.readFileSync(path.join(fbDir, `${name}.md`), "utf8")
-  for (const b of v.blocked) {
-    if (!new RegExp(`\\b${b.id}\\b`).test(text)) err(`blocked finding ${b.id} missing from ${name}.md — this is a divide bug, report it`)
-  }
-  for (const m of text.matchAll(/\b(principles|tests|momentum|questions)-[a-z0-9-]+\b/g)) {
-    if (!legal.has(m[0])) err(`${name}.md mentions ${m[0]} which is neither blocked nor adoptable — feedback never invents`)
-  }
+  const defect = feedbackDefect(fs.readFileSync(path.join(fbDir, `${name}.md`), "utf8"), blockedIds)
+  if (defect) err(`${name}.md ${defect}`)
 }
 console.log(`divide: reject — broadcast ${v.blocked.length} blocked finding(s) to ${names.length} party file(s): ${names.join(", ")}; fix plan: ${plan.length} item(s)`)
 EOF

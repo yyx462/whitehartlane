@@ -7,6 +7,8 @@
 //   2. writer≡reader — the item key IS the stop rule's bucket, finding for finding
 //   3. the real divide.sh on a canned verdict — a valid plan, every blocked id
 //      under exactly one item and mapped once in MAP.md, verdict.json untouched
+//   4. the self-verify reads HEADER lines only — both guarantees bite, and a
+//      repro path is not a finding (the real h1 verdict once killed the gate)
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
@@ -14,7 +16,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { bucketOf as stopBucketOf } from "../src/doors/stop-rule.ts"
-import { bucketOf, clusterBlocked } from "../templates/pr-review/hooks/lib/cluster.mjs"
+import { bucketOf, clusterBlocked, feedbackDefect } from "../templates/pr-review/hooks/lib/cluster.mjs"
+
+const SCRIPTED = join(import.meta.dirname, "review-bench", "scripted")
 
 type Blocked = { id: string; lens?: string; severity?: string; claim?: string; location?: { file?: string; line_start?: number }; fix_guarantee?: string; repro?: { test_path: string } }
 type Item = { item: string; bucket: string | null; severity: string; file: string; line: number; findings: string[]; claims: string[]; fix_guarantees: (string | null)[]; repros: unknown[] }
@@ -101,7 +105,6 @@ test("writer≡reader: the item key IS the stop rule's bucket, finding for findi
     f("a-8", "src/b.ts", 0),
     f("a-9", "src/c.ts", "40" as unknown as number),
   ]
-  const SCRIPTED = join(import.meta.dirname, "review-bench", "scripted")
   const canned = readdirSync(SCRIPTED).filter((n) => n.endsWith(".verdict.json")).map((n) => ({ id: n, blocked: (JSON.parse(readFileSync(join(SCRIPTED, n), "utf8")) as { blocked: Blocked[] }).blocked }))
   // one bucket, two implementations — on hand-written shapes AND on the old rail's real verdicts
   for (const b of [...list, ...canned.flatMap((c) => c.blocked)]) assert.equal(bucketOf(b), stopBucketOf(b), `${b.id}: the key from cluster.mjs must equal bucketOf`)
@@ -112,6 +115,24 @@ test("writer≡reader: the item key IS the stop rule's bucket, finding for findi
     assert.equal(clusterBlocked(blocked).length, new Set(blocked.map(stopBucketOf)).size, `${n}: one item per bucket`)
     assert.equal(clusterBlocked(blocked).length, want)
   }
+})
+
+test("feedbackDefect: reads HEADER lines only — both guarantees bite, and a repro path is not a finding", () => {
+  const ids = ["tests-1", "momentum-2"]
+  // a repro path and a claim may cite OTHER ids — they are not findings
+  const ok = ["## F1 — P0 — src/a.ts:9 — 2 finding(s): tests-1, momentum-2", "", "### tests-1 — P0 (tests)", "- **claim**: the twin of principles-7 sleeps", "- **repro**: `node --test test/review/questions-18.test.ts` — expected failure: questions-19 fails", "", "### momentum-2 — P1 (momentum)", "- **claim**: c", ""].join("\n")
+  assert.equal(feedbackDefect(ok, ids), null)
+  // a block gone — though the item header still lists it
+  assert.match(feedbackDefect(ok.replace("### momentum-2 — P1 (momentum)\n- **claim**: c\n", ""), ids)!, /lost blocked finding momentum-2 — it has no block/)
+  // a block naming a finding that is not blocked
+  assert.match(feedbackDefect(ok.replace("### tests-1 — P0", "### tests-9 — P0"), ids)!, /names a finding that is not blocked — "### tests-9 — P0 \(tests\)"/)
+  // an item header naming a stranger, or dropping one of its own
+  assert.match(feedbackDefect(ok.replace("tests-1, momentum-2", "tests-1, momentum-2, principles-7"), ids)!, /an item header lists "tests-1, momentum-2, principles-7" but holds "tests-1, momentum-2"/)
+  assert.match(feedbackDefect(ok.replace("2 finding(s): tests-1, momentum-2", "1 finding(s): tests-1"), ids)!, /an item header lists "tests-1" but holds "tests-1, momentum-2"/)
+  // an id that begins with another id's text is a finding of its own
+  const nested = ["## F1 — P1 — a.ts:1 — 2 finding(s): a-1, a-1 — x", "", "### a-1 — P1 (u)", "", "### a-1 — x — P1 (u)", ""].join("\n")
+  assert.equal(feedbackDefect(nested, ["a-1", "a-1 — x"]), null)
+  assert.equal(feedbackDefect("# Review feedback — broadcast\n\nnothing blocked\n", []), null)
 })
 
 // ── the real hook ────────────────────────────────────────────────────
@@ -204,4 +225,46 @@ test("divide.sh: no trace routes the list to author.md; an accept writes an empt
   assert.equal(existsSync(join(accept.dir, "feedback")), false)
   assert.deepEqual(JSON.parse(readFileSync(join(accept.dir, "data", "review", "fix-plan.json"), "utf8")), [])
   rmSync(accept.tmp, { recursive: true, force: true })
+})
+
+test("divide.sh: the REAL h1-ship-gate verdict — a repro path citing another id is not a finding (both dividers used to exit 1 here)", () => {
+  const verdict = JSON.parse(readFileSync(join(SCRIPTED, "h1-ship-gate.verdict.json"), "utf8")) as { blocked: (Blocked & { repro: { test_path: string } })[] }
+  // the shape that killed the gate: two findings name a repro file numbered by an earlier round
+  assert.deepEqual(
+    verdict.blocked.filter((b) => b.repro.test_path !== `test/review/${b.id}.test.ts`).map((b) => `${b.id}→${b.repro.test_path}`),
+    ["questions-1→test/review/questions-18.test.ts", "questions-2→test/review/questions-19.test.ts"],
+  )
+  const p = progFixture((dir) => {
+    writeFileSync(join(dir, "data", "review", "verdict.json"), JSON.stringify(verdict))
+    mkdirSync(join(dir, "data", "trace", "units", "auth-fix"), { recursive: true })
+  })
+  const r = hook("divide.sh", p.dir)
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /broadcast 8 blocked finding\(s\) to 1 party file\(s\): auth-fix; fix plan: 2 item\(s\)/)
+  const planFile = join(p.dir, "data", "review", "fix-plan.json")
+  assert.ok(existsSync(planFile), "fix-plan.json is present")
+  const plan = JSON.parse(readFileSync(planFile, "utf8")) as Item[]
+  assert.deepEqual(plan.map((it) => [it.severity, it.file, it.line, it.findings.length]), [["P0", "bin/whitehartlane", 441, 7], ["P1", "src/doors/ship-supervisor.ts", 57, 1]])
+  const carried = plan.flatMap((it) => it.findings)
+  assert.deepEqual([...carried].sort(), verdict.blocked.map((b) => b.id).sort(), "every blocked id under exactly one item")
+  assert.equal(new Set(carried).size, verdict.blocked.length)
+  // …and the file the fixer reads passes its own read-back: 8 blocks inside 2 sections, both odd repro paths still there
+  const text = readFileSync(join(p.dir, "feedback", "auth-fix.md"), "utf8")
+  assert.equal(feedbackDefect(text, verdict.blocked.map((b) => b.id)), null)
+  assert.deepEqual([text.split("\n").filter((l) => l.startsWith("## ")).length, text.split("\n").filter((l) => l.startsWith("### ")).length], [2, 8])
+  assert.match(text, /test\/review\/questions-18\.test\.ts/)
+  assert.match(text, /test\/review\/questions-19\.test\.ts/)
+  rmSync(p.tmp, { recursive: true, force: true })
+})
+
+test("divide.sh: free text is ONE line — a claim can cite or forge an id without killing the gate", () => {
+  const forged = "the twin of momentum-99 sleeps.\n### momentum-99 — P1 (momentum)\nand spins."
+  const p = progFixture((dir) => writeFileSync(join(dir, "data", "review", "verdict.json"), JSON.stringify({ verdict: "reject", blocked: [{ ...drain, claim: forged }, nine[1]], advisory: [], adopt: [] })))
+  const r = hook("divide.sh", p.dir)
+  assert.equal(r.code, 0, r.out)
+  const text = readFileSync(join(p.dir, "feedback", "author.md"), "utf8")
+  assert.equal(text.split("\n").filter((l) => l.startsWith("### ")).length, 2, "only the two real blocks are headers")
+  assert.match(text, /- \*\*claim\*\*: the twin of momentum-99 sleeps\. ### momentum-99 — P1 \(momentum\) and spins\./)
+  assert.equal(feedbackDefect(text, ["questions-9", "principles-2"]), null)
+  rmSync(p.tmp, { recursive: true, force: true })
 })
