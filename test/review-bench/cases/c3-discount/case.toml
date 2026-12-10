@@ -1,0 +1,22 @@
+# c3-discount — an untested edge (the empty cart) that a new option breaks.
+id = "c3-discount"
+title = "total: apply an optional discount to the sum"
+size = "small"
+source = "seeded"
+split = "holdout"
+expect = "reject"
+
+[build]
+builder = "../../../e2e/pr-review/fixtures.sh"
+subdir = "c3"
+base = "main"
+head = "discount"
+
+[[key]]
+id = "d1"
+file = "src/total.ts"
+line = 2 # `if (items.length === 0) return discountPct`
+severity = "P0"
+claim = "an empty cart returns the discount percentage instead of 0"
+test = "key/total-empty-cart.ts"
+reference = "base"

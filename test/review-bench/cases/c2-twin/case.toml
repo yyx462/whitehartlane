@@ -1,0 +1,23 @@
+# c2-twin — the run-#17 class: one settle path observes, its twin was moved
+# onto a fixed timer.
+id = "c2-twin"
+title = "stop: settle after one beat instead of spinning"
+size = "small"
+source = "seeded"
+split = "dev"
+expect = "reject"
+
+[build]
+builder = "../../../e2e/pr-review/fixtures.sh"
+subdir = "c2"
+base = "main"
+head = "fast-stop"
+
+[[key]]
+id = "d1"
+file = "src/stop.ts"
+line = 3 # `export async function stop` — the loop below it sleeps 50 ms per worker
+severity = "P0"
+claim = "stop settles on a fixed 50 ms timer instead of observing not-working"
+test = "key/stop-observes.ts"
+reference = "base"

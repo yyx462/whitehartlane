@@ -1,0 +1,45 @@
+# h3-review-gate — the STRETCH case: a REAL commit of this repo (PR #252's
+# first head, the review gate — an 8,193-line diff over 82 files), keyed by the
+# repro tests the old rail proved at that head (j-0bd6bc: 5 blocked, 4 windows).
+# That run predates the teardown's repro save, so every key is the MAINTAINED
+# trunk copy of the test it named. One window was dropped: questions-2 at
+# src/doors/review.ts:73 — the trunk's test of that name belongs to a later PR
+# and PASSES on this head.
+id = "h3-review-gate"
+title = "the review gate (PR #252 head, r1)"
+size = "long"
+source = "history"
+split = "dev"
+expect = "reject"
+
+[history]
+base_sha = "daa61ea44c26d30b199662674a09478a84fee394"
+head_sha = "f9eb074768761931bf5e3ed619c7090139b3fb20"
+ref_sha = "e42b9857d31987caa0ba563cd81391893d2b960f" # the earliest trunk merge CONTAINING the head where all three keys pass
+
+[[key]]
+id = "d1" # 2 of the 5 blocked findings sit in this window
+file = "templates/pr-review/hooks/intake.sh"
+line = 92
+severity = "P1"
+claim = "the model pin re-serializes the template's inline units array, so intake.sh's text anchor matches nothing and no per-lens order file is written"
+test = "key/momentum-13.ts" # the maintained trunk copy
+reference = "ref"
+
+[[key]]
+id = "d2"
+file = "src/doors/review-gate.ts"
+line = 259
+severity = "P1"
+claim = "the gate's dropout can never loosen: skip rows are unreachable at a fresh class's rate and audited skips never accrue as greens"
+test = "key/momentum-14.ts" # the maintained trunk copy
+reference = "ref"
+
+[[key]]
+id = "d3"
+file = "src/adapters/store.ts"
+line = 1425
+severity = "P1"
+claim = "writeWorkerPermissions parses the prior opencode.json inside the one catch that swallows everything — a torn prior file silently kills the isolation write"
+test = "key/tests-36.ts" # the maintained trunk copy
+reference = "ref"

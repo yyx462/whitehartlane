@@ -1,0 +1,462 @@
+{
+  "verdict": "reject",
+  "repo": "/Users/sagebot/projects/Agentic-Workspace/whitehartlane/auto-ship-gate",
+  "base": "ef3d35f91ef97d22ecdc73aa5ee83e267a43462e",
+  "head": "c9ad9f93fa171e98647357c237ccde72dd65fcf7",
+  "blocked": [
+    {
+      "id": "momentum-15",
+      "lens": "momentum",
+      "severity": "P1",
+      "claim": "The --auto flow mints a supervisor whose stated commission is to post the verdict to the PR, but the levy it is handed (bin/whitehartlane:467) drops --pr and the brief's only PR-reaching step assumes verdict.json exists, so any verdict-less finish of the inner review leaves the PR permanently unheard",
+      "location": {
+        "file": "bin/whitehartlane",
+        "line_start": 467
+      },
+      "invariant": "INV-6",
+      "scenario": "gwt submit-pr's tail runs whl review --auto --pr N; the caller's gate decides review and spawns the supervisor; the supervisor runs the bare levy, whose inner whl review re-runs the gate with fresh jev probabilities and a fresh audit roll and can now decide skip (returning before anything writes data/review/verdict.json — and posting nothing to the PR, since the levy carries no --pr), or the inner door can refuse at intake (base drift, admission); the brief (ship-supervisor.ts:30-33) step 2 then reads a file that does not exist and step 3 — the only PR-reaching step — never fires; gwt submit-pr already returned, so nobody and nothing ever reaches the PR: the exact 'a Job nobody hears finishing is an information gap' law the module header cites to justify itself",
+      "repro": {
+        "test_path": "test/review/momentum-15.test.ts",
+        "command": "node --test test/review/momentum-15.test.ts",
+        "expected_failure": "assertion naming INV-6 fails: the recorded commission's levy carries no --pr and the brief has no arc for an absent verdict.json, printed with the levy line as evidence"
+      },
+      "introduced": "introduced",
+      "confidence": 0.9,
+      "outcome": "incomplete-fix",
+      "proof": "repro fails on BASE too AND the diff touches bin/whitehartlane — the change is implicated (the twin-path class)"
+    },
+    {
+      "id": "principles-1000",
+      "lens": "principles",
+      "severity": "P0",
+      "claim": "The parentless --auto ship flow mints a supervisor whose levy is refused by its own door: the mint pre-creates the --out dir (mkdirSync + supervisor.log at bin/whitehartlane:461-462) and the door's replace-guard refuses any existing --out that is not a materialized review program (src/doors/review.ts:1019-1022), so no auto review can ever levy — no verdict.json, no PR comment, while the mint printed 'verdict: will land at'",
+      "location": {
+        "file": "bin/whitehartlane",
+        "line_start": 461
+      },
+      "invariant": "INV-3",
+      "scenario": "gwt submit-pr from a plain terminal (review-gate.toml auto=true, no WHL_FROM/--from): outer gate decides review → the --auto block mkdirs the out dir and spawnSupervisor writes supervisor.log into it → the supervisor runs its levy (`whl review <repo> ... --out <that dir> --unattended`) verbatim → prepareReview sees existsSync(out) with no workflow.toml → 'refusing to replace it', exit 2 → the supervisor is commissioned to read a verdict that provably never lands and the PR never hears anything; INV-4/INV-6 consequences ride on the INV-3 twin (the '--out admissibility' decision made at the mint, left wrong at the door)",
+      "repro": {
+        "test_path": "test/review/principles-1000.test.ts",
+        "command": "node --experimental-strip-types --test test/review/principles-1000.test.ts",
+        "expected_failure": "assertion 'INV-3 twin: the --auto mint pre-creates --out; the door's replace-guard refuses it — the auto ship gate's normal path can never levy' fails: inner levy exits 2 with '--out ... exists and is not a materialized review program — refusing to replace it'"
+      },
+      "outcome": "incomplete-fix",
+      "proof": "repro fails on BASE too AND the diff touches bin/whitehartlane — the change is implicated (the twin-path class)"
+    },
+    {
+      "id": "principles-1001",
+      "lens": "principles",
+      "severity": "P1",
+      "claim": "The parentless --auto flow makes the review-or-skip decision TWICE for one commission: the outer process runs the gate (ledger row #1), then mints a supervisor whose levy (bin/whitehartlane:467) is a plain `whl review ... --unattended` with no roster pin or gate bypass, so the inner process re-runs the same gate (ledger row #2) and can flip the first decision — the same-process twin hands the roster down (bin/whitehartlane:493 `roster: gateRoster`), the minted twin drops it",
+      "location": {
+        "file": "bin/whitehartlane",
+        "line_start": 467
+      },
+      "invariant": "INV-3",
+      "scenario": "outer gate: jev sample #1 says review (row action=review, PR promised a verdict); supervisor's levy: jev sample #2 says skip → row action=skip for the same headSha — on a decayed class the inner skip stands (audit roll above rate), nothing levies, verdict.json never appears, the supervisor reads a missing file and the PR never hears; repro pins the deterministic form: two ledger rows (review, skip) for one commission",
+      "repro": {
+        "test_path": "test/review/principles-1001.test.ts",
+        "command": "node --experimental-strip-types --test test/review/principles-1001.test.ts",
+        "expected_failure": "assertion 'INV-3: the review-or-skip decision for one auto commission is made ONCE — the minted levy re-ran the gate and wrote a second row (review, skip)' fails: 2 !== 1"
+      },
+      "outcome": "incomplete-fix",
+      "proof": "repro fails on BASE too AND the diff touches bin/whitehartlane — the change is implicated (the twin-path class)"
+    },
+    {
+      "id": "principles-1002",
+      "lens": "principles",
+      "severity": "P1",
+      "claim": "The model-pin grammar is decided twice and the two disagree: the door refuses anything not provider/model (src/doors/review.ts:781-785 'bare ids are refused here, at the door'), but the --auto mint (bin/whitehartlane:455-459) accepts any non-empty string from --model or review-gate.toml's model =, mints a supervisor, prints 'verdict: will land at ... and as a comment on the PR', and exits 0 — for a levy its own door refuses on the next line",
+      "location": {
+        "file": "bin/whitehartlane",
+        "line_start": 455
+      },
+      "invariant": "INV-3",
+      "scenario": "review-gate.toml carries model = \"gpt4\" (a bare id, exactly the typo the door's grammar exists to catch) or the caller passes --model gpt4: the mint spawns the supervisor and promises a verdict; the levy dies at the door with exit 2 'bare ids are refused'; no verdict, no PR comment, exit 0 at the mint — the change's own printed claim is false",
+      "repro": {
+        "test_path": "test/review/principles-1002.test.ts",
+        "command": "node --experimental-strip-types --test test/review/principles-1002.test.ts",
+        "expected_failure": "assertion 'INV-3 twin: the model-pin grammar is the door's one decision (review.ts); the --auto mint accepted \"gpt4\" and promised a verdict the levy can never produce' fails: inner exit 2 with '--model must be provider/model ... bare ids are refused here, at the door'"
+      },
+      "outcome": "incomplete-fix",
+      "proof": "repro fails on BASE too AND the diff touches bin/whitehartlane — the change is implicated (the twin-path class)"
+    },
+    {
+      "id": "questions-1",
+      "lens": "questions",
+      "severity": "P1",
+      "claim": "The new --auto ship flow reports a supervisor that failed to spawn as an owned commission (stdout: \"supervisor: pid -1 owns the review of PR #N\" plus a promised verdict path) and then kills the whole CLI on the child's unhandled 'error' (spawn ENOENT), instead of reporting the infra failure.",
+      "location": {
+        "file": "src/doors/ship-supervisor.ts",
+        "line_start": 57
+      },
+      "invariant": "INV-4",
+      "scenario": "whl review <repo> --pr 42 --auto when the supervisor bin cannot spawn (opencode not on PATH in exactly the plain-terminal flow this feature targets, or WHL_SUPERVISOR_BIN pointing at a missing binary): spawnSupervisor registers no 'error' listener and returns pid -1, bin/whitehartlane:473-474 prints ownership + \"verdict: will land at …\", then the process dies with exit 1 and an unhandled 'spawn ENOENT' stack — after the PR already opened; nobody owns the review and nothing ever reaches the PR.",
+      "repro": {
+        "test_path": "test/review/questions-18.test.ts",
+        "command": "node --test test/review/questions-18.test.ts",
+        "expected_failure": "Fails on HEAD (verified twice): /Unhandled 'error' event/ must not appear in stderr (an infra failure lands as a report, not a crash — INV-4 arm 1) and /supervisor: pid -1 owns the review/ must not appear in stdout (a failed spawn is never an owned commission — INV-4 arm 2). Clean on BASE: the --auto door does not exist there, so neither string can occur (replayed: exit 0, 0 matches for both patterns). Introduced by this change. (File questions-18: questions-1..17.test.ts are prior rounds' repros, left untouched.)"
+      },
+      "outcome": "introduced",
+      "proof": "repro fails on HEAD (x2), passes on BASE ef3d35f9"
+    },
+    {
+      "id": "questions-2",
+      "lens": "questions",
+      "severity": "P1",
+      "claim": "The levy command copied verbatim into the supervisor's brief shell-quotes only --title and --merge-cmd via q(); the repo path and --out are interpolated unquoted, so a legal repo path containing a space splits into wrong argv the moment the supervisor runs its levy verbatim — the rail never levies and the promised verdict never reaches the PR.",
+      "location": {
+        "file": "bin/whitehartlane",
+        "line_start": 467
+      },
+      "invariant": "INV-3",
+      "scenario": "whl review \"/path/My Repo\" --pr 42 --auto (any repo under a directory with a space, e.g. a macOS gwt worktree): the brief embeds `whl review /path/My Repo --base …` unquoted; a real /bin/sh parsing that line hands whl argv[2]=\"/path/My\" and a stray \"Repo\" (verified: argc 17, argv[2]=/…/My) — the supervisor's levy errors out, no verdict.json is written, the PR never hears anything. The quoting decision has one owner (q, ship-supervisor.ts:21, whose comment promises \"must not break the spell\") and two twin sites in the levy join that bypass it — the fixed-in-one-place-left-wrong-in-its-twin pattern.",
+      "repro": {
+        "test_path": "test/review/questions-19.test.ts",
+        "command": "node --test test/review/questions-19.test.ts",
+        "expected_failure": "Fails on HEAD (verified twice): after running the bin --auto with a stub supervisor over a repo named \"My Repo\", the levy line extracted from the recorded brief is round-tripped through a real /bin/sh and its third word must equal the exact repo path — HEAD yields \"…/My\" instead. Clean on BASE: no --auto door, no supervisor minted, the test returns vacuously (replayed: no argv file appeared). Introduced by this change. (File questions-19: questions-1..17.test.ts are prior rounds' repros, left untouched.)"
+      },
+      "outcome": "introduced",
+      "proof": "repro fails on HEAD (x2), passes on BASE ef3d35f9"
+    },
+    {
+      "id": "tests-1",
+      "lens": "tests",
+      "severity": "P1",
+      "claim": "whl review --auto with a traceable parent (WHL_FROM exported) levies the review in-process and wakes that session — but it materializes the program, prints a by-hand levy hint, and levies nothing.",
+      "location": {
+        "file": "bin/whitehartlane",
+        "line_start": 441
+      },
+      "invariant": "INV-6 (one wake per commission — here zero: no levy, no wake, the commission the caller believes is in flight never runs)",
+      "scenario": "An agent exports WHL_FROM (bin:434's own documented form) and runs `whl review <repo> --pr 42 --auto` after the gate decided review: spawner is captured at bin:347 BEFORE the late args.push(\"--from\", WHL_FROM) at bin:441, so the fall-through hits the materialize-only branch at bin:529 (!spawner && !unattended && !gateAudit) — no Job, no orchestrator, no wake, exit 0.",
+      "repro": {
+        "test_path": "test/review/tests-1.test.ts",
+        "command": "node --test test/review/tests-1.test.ts",
+        "expected_failure": "asserts an orchestrator marker exists (the levy ran) and the booked job.json carries spawner.session_id 'ses-parent'; on HEAD no orchestrator runs and no job.json exists — fails twice, deterministic"
+      },
+      "outcome": "incomplete-fix",
+      "proof": "repro fails on BASE too AND the diff touches bin/whitehartlane — the change is implicated (the twin-path class)"
+    },
+    {
+      "id": "tests-2",
+      "lens": "tests",
+      "severity": "P1",
+      "claim": "The minted supervisor's levy re-runs the gate with a fresh jev draw and dropout roll, so a review the gate already decided can be re-decided to skip — no rail runs, no verdict.json ever lands, while the mint printed 'verdict: will land at …'.",
+      "location": {
+        "file": "bin/whitehartlane",
+        "line_start": 467
+      },
+      "invariant": "INV-4 (a promised verdict must be honest — bin:431 claims 'The gate has decided above; the only question left is WHO hears the verdict', but the levy at bin:467 carries no roster/audit/decision marker and re-decides)",
+      "scenario": "gate call #1 says review (jev noul 0.9) → supervisor minted with a bare `whl review … --unattended` levy; the supervisor runs it; gate call #2 draws all-low noul (jev is stochastic, two calls disagree routinely) on a decayed class (rate 0.25, roll above) → skip stands → the levy returns before materializing anything: no rail, no verdict at the promised out/data/review/verdict.json, PR unreviewed.",
+      "repro": {
+        "test_path": "test/review/tests-2.test.ts",
+        "command": "node --test test/review/tests-2.test.ts",
+        "expected_failure": "stateful jev stub (call 1 → review, call 2 → all-low) + 5 green-labeled ledger rows + Math.random pinned 0.99 via NODE_OPTIONS; asserts the levy, run verbatim through sh, spawns an orchestrator — on HEAD it prints 'gate: skip … no lens clears the bar' and spawns nothing; deterministic, fails twice"
+      },
+      "outcome": "incomplete-fix",
+      "proof": "repro fails on BASE too AND the diff touches bin/whitehartlane — the change is implicated (the twin-path class)"
+    }
+  ],
+  "advisory": [
+    {
+      "id": "momentum-16",
+      "lens": "momentum",
+      "severity": "P2",
+      "claim": "The 'does this PR get reviewed or skipped' decision for one --auto commission is made twice — the caller's runGate (bin/whitehartlane:371) and a fresh, unbound gate run inside the supervisor's levy — so the ledger records two rows for one PR that can contradict each other and the audit ladder's greens advance twice per shipped PR",
+      "location": {
+        "file": "bin/whitehartlane",
+        "line_start": 467
+      },
+      "invariant": "INV-3",
+      "scenario": "every --auto review: the caller's gate appends its row (review), the spawned supervisor's `whl review ... --unattended` unconditionally re-enters the gate block (bin/whitehartlane:363-371) and appends a second row for the same headSha; when the two disagree (caller review, inner skip) the ledger's account of the commission is self-contradictory, and classStats' greens-since-red ladder (src/doors/review-gate.ts:192-225) loosens at double rate",
+      "repro": {
+        "test_path": "test/review/momentum-15.test.ts",
+        "command": "node --test test/review/momentum-15.test.ts",
+        "expected_failure": "the captured levy is a bare re-entry of the gate's own door with nothing binding the caller's decision (the root cause momentum-15's assertion pins)"
+      },
+      "twin_of": {
+        "file": "bin/whitehartlane",
+        "note": "the caller's own gate run at :371 — the one seat that already made this decision"
+      },
+      "introduced": "introduced",
+      "confidence": 0.8,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "momentum-17",
+      "lens": "momentum",
+      "severity": "P2",
+      "claim": "The trunk-default decision is spelled at two sites in the same command — `val(\"base\") ?? detectTrunk(...) ?? \"master\"` at bin/whitehartlane:368 (the gate block) and again at :463 (the --auto block) — so the base the gate judged and the base the supervisor's rail reviews are computed independently and drift apart the next time one site is edited",
+      "location": {
+        "file": "bin/whitehartlane",
+        "line_start": 463
+      },
+      "invariant": "INV-3",
+      "scenario": "a future change to the gate block's trunk default (the site gate-r14 already touched once) leaves the --auto levy's baseRef on the old spelling; the gate then judges BASE..HEAD for one range while the supervisor's review runs against another, with no failure naming the divergence",
+      "repro": {
+        "test_path": "test/review/momentum-15.test.ts",
+        "command": "node --test test/review/momentum-15.test.ts",
+        "expected_failure": "the recorded levy embeds the --auto block's own re-spelled --base value rather than the one the gate run used"
+      },
+      "twin_of": {
+        "file": "bin/whitehartlane",
+        "note": "line 368 — the gate block's spelling of the same default"
+      },
+      "introduced": "introduced",
+      "confidence": 0.7,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "momentum-18",
+      "lens": "momentum",
+      "severity": "P2",
+      "claim": "The supervisor mind is spawned with no model pin and no sandbox config (ship-supervisor.ts:54-58), making spawnSupervisor a second site for the 'which model runs a spawned opencode mind' decision whose one owner is opencode-host's writeOpencodeModel path (src/adapters/opencode-host.ts:79-100) — the PRD's 'a mind's pin = its nearest declaration' law, for the mind that owns a merge-blocking commission",
+      "location": {
+        "file": "src/doors/ship-supervisor.ts",
+        "line_start": 54
+      },
+      "invariant": "INV-3",
+      "scenario": "the --auto flow requires the LENSES to be pinned ('--auto needs --model … the lenses must be pinned', bin/whitehartlane:455-459) but mints the hearer itself on whatever the host default model is: on a machine with no default the supervisor fails or runs unpinned, and no declaration in review-gate.toml reaches it",
+      "repro": {
+        "test_path": "test/review/momentum-20.test.ts",
+        "command": "node --test test/review/momentum-20.test.ts",
+        "expected_failure": "the spawn carries only [run, --standalone, brief] with no pin channel — visible in the same captured spawn the momentum-20 assertion exercises"
+      },
+      "twin_of": {
+        "file": "src/adapters/opencode-host.ts",
+        "note": "lines 79-100 — every other opencode mind spawn pins via writeOpencodeModel and refuses when a pin is missing"
+      },
+      "introduced": "introduced",
+      "confidence": 0.7,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "momentum-19",
+      "lens": "momentum",
+      "severity": "P3",
+      "claim": "shipConfigOf parses and returns review-gate.toml's `auto` field but nothing in this repo reads it — the accepted field vanishes in-repo (its only promised consumer, gwt submit-pr, is external to this checkout)",
+      "location": {
+        "file": "src/doors/review-gate.ts",
+        "line_start": 362
+      },
+      "invariant": "INV-2",
+      "scenario": "set auto=true in a repo's review-gate.toml and run any whl command: no observable behavior changes (bin/whitehartlane:455 reads only .model; src/doors/review-gate.ts:424 reads only .strictness); `whl review --auto` works with auto unset and is unaffected with it set",
+      "repro": {
+        "test_path": "",
+        "command": "",
+        "expected_failure": ""
+      },
+      "introduced": "introduced",
+      "confidence": 0.6,
+      "why": "P3: advisory by severity"
+    },
+    {
+      "id": "momentum-20",
+      "lens": "momentum",
+      "severity": "P2",
+      "claim": "spawnSupervisor registers no 'error' handler on the spawned child (its twin at src/adapters/rail.ts:960-965 does), so a missing supervisor bin makes whl review --auto first print 'supervisor: pid -1 owns the review' — reporting a supervisor that never spawned as the owner — and then die of an unhandled 'error' event (ENOENT) instead of a named refusal",
+      "location": {
+        "file": "src/doors/ship-supervisor.ts",
+        "line_start": 57
+      },
+      "invariant": "INV-4",
+      "scenario": "gwt submit-pr's tail runs in an environment whose PATH lacks opencode (git hook, launchd, CI), or WHL_SUPERVISOR_BIN points at a missing file: the gate passes, the door prints the false pid -1 ownership line and the 'verdict: will land at …' promise, then the process crashes with an unhandled ENOENT — the module's own contract 'the supervisor is never silent, even when it fails to start' is false, and the PR is left with no hearer and no named failure",
+      "repro": {
+        "test_path": "test/review/momentum-20.test.ts",
+        "command": "node --test test/review/momentum-20.test.ts",
+        "expected_failure": "assertions naming INV-4 fail: stdout contains 'pid -1 owns' and stderr contains \"Unhandled 'error' event\" with the ENOENT stack"
+      },
+      "twin_of": {
+        "file": "src/adapters/rail.ts",
+        "note": "lines 960-965 — waitWorker's spawn registers child.on('error') and degrades honestly"
+      },
+      "introduced": "introduced",
+      "confidence": 0.9,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "principles-1003",
+      "lens": "principles",
+      "severity": "P2",
+      "claim": "review-gate.toml's `auto` field is accepted by the parser (shipConfigOf, src/doors/review-gate.ts:354-367, returns it, tests pin it) but no engine in this repo reads it — the only in-repo consumers touch .strictness (review-gate.ts:424) and .model (bin/whitehartlane:455); the toml comment delegates the read to gwt submit-pr, an external codebase this diff does not touch",
+      "location": {
+        "file": "src/doors/review-gate.ts",
+        "line_start": 354
+      },
+      "invariant": "INV-2",
+      "scenario": "a repo sets auto = true in review-gate.toml: within this codebase the field vanishes — no behavior change is observable in whl itself; if gwt's reader lags or never ships, the accepted contract line is silent dead config (INV-2: some engine must read it, refuse, never vanish)",
+      "repro": {
+        "test_path": "n/a (P2 — advisory, no failing repro per REVIEWER.md)",
+        "command": "n/a (P2 — advisory, no failing repro per REVIEWER.md)",
+        "expected_failure": "none; evidence is the grep receipt: only tests read ShipConfig.auto"
+      },
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "principles-1004",
+      "lens": "principles",
+      "severity": "P2",
+      "claim": "The supervisor's multi-step commission is ordered in brief text — '2. When it finishes, read the verdict', '3. Write ..., then post it as ONE comment', '5. ... Then STOP' (src/doors/ship-supervisor.ts:23-35) — while the repo's own law is that ordering lives in the chain, never brief text (docs/STAGES.md:134, AGENTS.md momentum block, PRD 'minds are delegated ... its own topology': a levy-then-post commission is two gate stages)",
+      "location": {
+        "file": "src/doors/ship-supervisor.ts",
+        "line_start": 23
+      },
+      "invariant": "INV-7",
+      "scenario": "the supervisor is an LLM following numbered prose, not a rail-enforced chain: a skipped step 3 means the PR never hears the verdict, a skipped step-4 rule ('do NOT merge again') means a double merge — precisely the failure class [[stage]] chains exist to make impossible; no deterministic repro (a prose assertion would be opinion-shaped, INV-8), so advisory",
+      "repro": {
+        "test_path": "n/a (P2 — advisory, no failing repro per REVIEWER.md)",
+        "command": "n/a (P2 — advisory, no failing repro per REVIEWER.md)",
+        "expected_failure": "none; the ordering text is quoted verbatim at ship-supervisor.ts:30,31,34"
+      },
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "questions-3",
+      "lens": "questions",
+      "severity": "P2",
+      "claim": "The default base/head refs for one review are now decided twice in the same command: the gate block (bin/whitehartlane:368-369) and the new --auto block (bin/whitehartlane:463-464) each independently run `val(\"base\") ?? detectTrunk(repo) ?? \"master\"` — a second site for one decision, currently agreeing.",
+      "location": {
+        "file": "bin/whitehartlane",
+        "line_start": 463
+      },
+      "invariant": "INV-3",
+      "scenario": "Any `whl review <repo> --pr n --auto` without --base runs detectTrunk twice against the same repo (visible as the doubled leaked `fatal: Needed a single revision` git stderr in a single run on a main-only repo, from review.ts:216-226 probing \"master\" first); if one site is ever changed (say the gate block learns a config default) the supervisor's levy silently reviews the wrong base. Documented, not failing today.",
+      "repro": {
+        "test_path": "test/review/questions-20.test.ts",
+        "command": "node --test test/review/questions-20.test.ts",
+        "expected_failure": "None — this P2 cannot be made to fail today (the two sites agree); the test passes on HEAD and pins the --auto site's trunk default (--base main on a main-only repo) so it fails the day the sites diverge. (File questions-20: questions-1..17.test.ts are prior rounds' repros, left untouched.)"
+      },
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "questions-4",
+      "lens": "questions",
+      "severity": "P2",
+      "claim": "The ship contract's `auto = true` field is accepted and returned by the parser (shipConfigOf, review-gate.ts:362) but nothing in this repo reads `.auto` — no engine consumes it, the field vanishes inside this codebase.",
+      "location": {
+        "file": "src/doors/review-gate.ts",
+        "line_start": 362
+      },
+      "invariant": "INV-2",
+      "scenario": "A repo sets `auto = true` in review-gate.toml (whose own comment, review-gate.toml:10-11, promises \"every gwt submit-pr levies the review gate right after the PR opens\"): grep shows the only reads of shipConfigOf's result are `.strictness` (review-gate.ts:424) and `.model` (bin/whitehartlane:455); the in-repo submit-pr caller (promote.ts:58-63) execs the external gwt binary and never consults the ship config, so the auto-levy consumer this diff's contract declares is not shipped — INV-2's refuse-never-vanish is unmet inside the repo boundary.",
+      "repro": {
+        "test_path": "test/review/questions-4.test.ts",
+        "command": "node --test test/review/questions-4.test.ts",
+        "expected_failure": "None — this P2 cannot be made to fail today (the missing consumer lives behind an external tool the diff does not ship); the test passes on HEAD and pins the parser round-trip so a future consumer can trust the field."
+      },
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "tests-3",
+      "lens": "tests",
+      "severity": "P2",
+      "claim": "The minted levy line is only partially shell-quoted — q() wraps --title/--merge-cmd but repoAbs, --out and --model ride bare, so a repo path containing a space splits into two words and the levy dies.",
+      "location": {
+        "file": "bin/whitehartlane",
+        "line_start": 467
+      },
+      "invariant": "n/a (robustness of the change's own verbatim-shell contract; supervisorBrief step 1 orders the line run as-is)",
+      "scenario": "A repo (or a gwt worktree under it) lives at a path with a space, e.g. '…/my repo/': the mint succeeds (argv-based), the supervisor runs the levy verbatim in a shell, sh splits the path at the space, git dies with \"fatal: cannot change to '…/my'\" — no review, no verdict, the auto ship flow for that repo never works.",
+      "repro": {
+        "test_path": "test/review/tests-3.test.ts",
+        "command": "node --test test/review/tests-3.test.ts",
+        "expected_failure": "fixture repo at a spaced path; captures the brief's levy line, runs it through sh -c, asserts an orchestrator ran — on HEAD the levy exits 1 at git and spawns nothing; deterministic, fails twice"
+      },
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "tests-4",
+      "lens": "tests",
+      "severity": "P2",
+      "claim": "spawnSupervisor never listens for the child spawn 'error' event, so a supervisor bin that fails to start (no opencode on PATH, bad WHL_SUPERVISOR_BIN) kills the minting process itself with an unhandled ENOENT — after it already printed 'supervisor: pid -1 owns the review'.",
+      "location": {
+        "file": "src/doors/ship-supervisor.ts",
+        "line_start": 57
+      },
+      "invariant": "INV-4 (an infra failure must land as a reported fault — the module's own comment promises 'the supervisor is never silent, even when it fails to start'; instead the whl review --auto caller, gwt submit-pr's tail, dies uncaught)",
+      "scenario": "WHL_SUPERVISOR_BIN points at a nonexistent binary (or opencode is absent): spawn() emits an async 'error' with no listener → uncaughtException → the whole `whl review --auto` process crashes with a stack trace; the PR's review is neither levied nor reported.",
+      "repro": {
+        "test_path": "test/review/tests-4.test.ts",
+        "command": "node --test test/review/tests-4.test.ts",
+        "expected_failure": "a probe child mints a supervisor with bin=/nonexistent and must survive past the async spawn failure (exit 3, no ENOENT on stderr) — on HEAD it dies exit 1 with 'Unhandled error event … spawn ENOENT'; deterministic, fails twice"
+      },
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "tests-6",
+      "lens": "tests",
+      "severity": "P2",
+      "claim": "review-gate.toml's `auto` field is accepted by shipConfigOf but no engine in this repo reads ShipConfig.auto — the parser accepts a field whose only claimed consumer (gwt submit-pr) is outside this codebase.",
+      "location": {
+        "file": "src/doors/review-gate.ts",
+        "line_start": 354
+      },
+      "invariant": "INV-2 (every validated field reaches an engine — refuse, never vanish)",
+      "scenario": "A repo sets auto = true in review-gate.toml: shipConfigOf parses it (review-gate.ts:362), then nothing in src/ or bin/ ever reads .auto — the only submit-pr caller here (src/doors/promote.ts:58 submitPr) shells out to external gwt without consulting the config, so within this repo the opt-in silently vanishes; the test PASSES on HEAD, pinning the gap (advisory, no failing repro by construction).",
+      "repro": {
+        "test_path": "test/review/tests-6.test.ts",
+        "command": "node --test test/review/tests-6.test.ts",
+        "expected_failure": "passes on HEAD by design — it greps src/+bin/ for any reader of ShipConfig.auto outside the parser and asserts none exists; the finding is the gap itself, to be flipped when a consumer lands"
+      },
+      "why": "P2: advisory by severity"
+    }
+  ],
+  "adopt": [
+    {
+      "id": "momentum-15",
+      "test_path": "test/review/momentum-15.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    },
+    {
+      "id": "principles-1000",
+      "test_path": "test/review/principles-1000.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    },
+    {
+      "id": "principles-1001",
+      "test_path": "test/review/principles-1001.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    },
+    {
+      "id": "principles-1002",
+      "test_path": "test/review/principles-1002.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    },
+    {
+      "id": "questions-1",
+      "test_path": "test/review/questions-18.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    },
+    {
+      "id": "questions-2",
+      "test_path": "test/review/questions-19.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    },
+    {
+      "id": "tests-1",
+      "test_path": "test/review/tests-1.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    },
+    {
+      "id": "tests-2",
+      "test_path": "test/review/tests-2.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    }
+  ],
+  "stats": {
+    "findings": 20,
+    "blocked": 8,
+    "advisory": 12,
+    "proven": 8
+  }
+}

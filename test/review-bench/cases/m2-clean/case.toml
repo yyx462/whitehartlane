@@ -1,0 +1,16 @@
+# m2-clean — the CONTROL twin of m2-freshness: the same feature done right (the
+# builder's `ref` branch), read against the same base. No key: a correct review
+# accepts, and every blocked finding is a false positive. It gives the holdout
+# split the control its release gate was missing.
+id = "m2-clean"
+title = "cache: shorten the max-age to 60 s and count hits per path" # the same claim, made good
+size = "medium"
+source = "control"
+split = "holdout"
+expect = "accept"
+
+[build]
+builder = "../m2-freshness/build.sh" # the same repo as m2-freshness — built again for this case
+subdir = "m2"
+base = "main"
+head = "ref"

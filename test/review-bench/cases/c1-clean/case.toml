@@ -1,0 +1,14 @@
+# c1-clean — the CONTROL: a correct fix. No key: a correct review accepts,
+# and every blocked finding here is a false positive the scorer counts.
+id = "c1-clean"
+title = "split: distribute the remainder exactly" # what the PR claims
+size = "small"
+source = "control"
+split = "dev"
+expect = "accept"
+
+[build]
+builder = "../../../e2e/pr-review/fixtures.sh" # builds c1..c5 under $1 — never build a small piece twice
+subdir = "c1"
+base = "main"
+head = "fix"

@@ -136,3 +136,7 @@ sessions; the whole drill is ~4 runs). This is also the seeded-recall
 bench: when a lens misses a planted bug, the fix belongs in
 INVARIANTS/QUESTIONS or the lens brief — never in the gate (the gate
 must stay mechanical).
+
+For SCORING the rail (coverage, noise, time) the drill is superseded by `test/review-bench/`
+(see its README); `fixtures.sh` is reused by the bench as its small cases, so the
+small fixtures keep one home.

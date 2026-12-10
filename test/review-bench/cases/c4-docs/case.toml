@@ -1,0 +1,14 @@
+# c4-docs — a docs-only diff: the door skips before anything is levied.
+# Control, no key: nothing is reviewed, so nothing may be blocked.
+id = "c4-docs"
+title = "docs: point at the roadmap"
+size = "small"
+source = "control"
+split = "dev"
+expect = "skip"
+
+[build]
+builder = "../../../e2e/pr-review/fixtures.sh"
+subdir = "c4"
+base = "main"
+head = "docs"

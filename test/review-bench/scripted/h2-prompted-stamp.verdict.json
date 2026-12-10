@@ -1,0 +1,434 @@
+{
+  "verdict": "reject",
+  "repo": "/Users/sagebot/projects/Agentic-Workspace/whitehartlane/member-booking-marker",
+  "base": "1173df3d99f7144776c590ef601e105a61cf4ddf",
+  "judgedFrom": "1173df3d99f7144776c590ef601e105a61cf4ddf",
+  "head": "8033810069c71e0bcfe14cd93f7983b376053e3a",
+  "blocked": [
+    {
+      "id": "momentum-3101",
+      "lens": "momentum",
+      "severity": "P1",
+      "claim": "The change moves the 'prompted' stamp to stamp-on-success in the relay path but leaves its twin at the birth site stamping on `ok` alone, so a member whose birth brief submission fails is never re-briefed and its first user message carries no booking marker.",
+      "location": {
+        "file": "src/engines/coworker-run.ts",
+        "line_start": 239,
+        "line_end": 239
+      },
+      "invariant": "INV-4",
+      "scenario": "A coworker's initiating member is born: the agent starts (`ok` is true) but the host's brief submission fails (`agent prompt` rc=1 — the host logs it and swallows it, src/adapters/opencode-host.ts:135-139, and inhabit() still returns true). The birth site stamps the member 'prompted' on `ok` alone (src/engines/coworker-run.ts:239), so the relay path's new stamp-on-success (src/engines/coworker-run.ts:711-727) never applies to it and nothing re-briefs it: the first thing the member ever receives is the stall ladder's bare nudge (src/engines/coworker-run.ts:539-543), which carries no marker. The session therefore never books (the resolver matches dirname(briefPath) against the FIRST user message, src/adapters/transcripts.ts:151-158) and the member is judged as a stalling worker — an infra failure reported as the member's verdict (INV-4), and the exact #266 death surviving one path over.",
+      "repro": {
+        "test_path": "test/review/momentum-3101.test.ts",
+        "command": "node --test test/review/momentum-3101.test.ts",
+        "expected_failure": "the member's first user message is the bare nudge ('The exchange waits on you. Continue your task now; …') and does NOT contain <taskDir>/briefs — the booking marker never rides, so the session never books"
+      },
+      "fix_guarantee": "'prompted' must mean the brief was DELIVERED on every path that sets it: the birth site must not mark a member briefed on an agent start whose brief submission failed (re-brief it, or carry the delivery failure as a fault), because a member stamped briefed without a delivered brief can never carry the booking marker and is then judged as a stalling worker.",
+      "introduced": "incomplete-fix",
+      "confidence": 0.85,
+      "outcome": "incomplete-fix",
+      "proof": "repro fails on BASE too AND the diff touches src/engines/coworker-run.ts — the change is implicated (the twin-path class)"
+    },
+    {
+      "id": "questions-41",
+      "lens": "questions",
+      "severity": "P1",
+      "claim": "The change fixes the relay path's 'prompted' stamp but leaves its birth twin: a member whose BIRTH prompt is refused is still stamped `prompted` (src/engines/coworker-run.ts:239) even though the host swallowed the refusal (src/adapters/opencode-host.ts:136-139) and no seat re-sends the brief, so the member's first user message carries no booking marker and its session never books.",
+      "location": {
+        "file": "src/engines/coworker-run.ts",
+        "line_start": 239,
+        "line_end": 239
+      },
+      "invariant": "INV-4",
+      "scenario": "A member pane is still booting at birth: the host's brief submission fails (rc!=0), inhabitPane still returns true, the engine stamps `prompted` and treats the member as briefed; the coworker's bench has no grace seat (rail.reprompt — the seat that re-sends a brief, src/adapters/rail.ts:891-900, whose only caller is the fan-out bench at src/engines/orchestrator.ts:1064 — has no coworker caller), so the member's first user message is the stall nudge (or, as in the repro, nothing at all): no brief, no <taskDir>/briefs marker, no session booking, and the birth judge later kills the member as dead-at-birth — the exact #266 death the change's own comment (src/engines/coworker-run.ts:720-726) says it closed, surviving one path over.",
+      "repro": {
+        "test_path": "test/review/questions-41.test.ts",
+        "command": "node --test test/review/questions-41.test.ts",
+        "expected_failure": "INV-4: alpha's BIRTH prompt was refused (infra) and the brief was never re-sent — the member's first user message carries no booking marker <taskDir>/briefs (alpha received [])"
+      },
+      "fix_guarantee": "Every path that can produce a member's first user message — the birth seat and the first relay — must deliver the brief (and therefore the booking marker) before the engine may treat the member as briefed: a refused first prompt must be re-sent with the brief, because a member whose first message lacks the marker can never book its session and is killed dead-at-birth.",
+      "twin_of": {
+        "file": "src/engines/coworker-run.ts",
+        "line_start": 727,
+        "note": "the relay seat the change fixed — `if (first) prompted.add(r.to)` now stamps only after the prompt succeeds"
+      },
+      "introduced": "incomplete-fix",
+      "confidence": 0.9,
+      "outcome": "incomplete-fix",
+      "proof": "repro fails on BASE too AND the diff touches src/engines/coworker-run.ts — the change is implicated (the twin-path class)"
+    },
+    {
+      "id": "tests-11001",
+      "lens": "tests",
+      "severity": "P1",
+      "claim": "The coworker's BIRTH path still stamps a member 'prompted' when the brief submission FAILED, so the first user message that member ever receives carries no brief and no booking marker — the #266 death the diff closed on the relay path survives on the birth path.",
+      "location": {
+        "file": "src/engines/coworker-run.ts",
+        "line_start": 239
+      },
+      "invariant": "INV-4",
+      "scenario": "An initiating member's brief submission fails (the pane is not ready): src/adapters/opencode-host.ts:134-140 logs 'brief submission failed' and STILL returns true, so src/engines/coworker-run.ts:239 stamps `prompted.add(m.name)` for a member that never received its brief. Nothing re-sends it (the coworker's bench at src/engines/coworker-run.ts:569 has no grace seat; the fan-out twin has one at src/engines/orchestrator.ts:843-852), so the member's first user message is the stall ladder's bare nudge — no brief, hence no marker (the seat's marker is dirname(briefPath) = <taskDir>/briefs, src/adapters/rail.ts:701) — the session never books, and the exchange loses the member while the infra failure (the failed submission) is reported only as the member's silence.",
+      "repro": {
+        "test_path": "test/review/tests-11001.test.ts",
+        "command": "node --test test/review/tests-11001.test.ts",
+        "expected_failure": "the member's FIRST user message must carry the booking marker <taskDir>/briefs — it received \"The exchange waits on you. Continue your task now...\" (the brief submission failed at birth; the run then reports \"0 messages\" for it)"
+      },
+      "fix_guarantee": "No pane's first user message may ever be delivered without its brief (and therefore without its booking marker): the 'prompted' stamp must follow the brief's ACTUAL delivery, and a failed brief submission must be re-sent by a seat that owns the recovery (the fan-out grace seat's shape) rather than being reported as the member's death — otherwise a transient prompt failure silently un-books a live member.",
+      "twin_of": {
+        "file": "src/engines/coworker-run.ts",
+        "note": "the relay path the diff fixed — src/engines/coworker-run.ts:711-727 now stamps 'prompted' only after a successful prompt; the birth stamp at :239 was left as it was"
+      },
+      "introduced": "incomplete-fix",
+      "confidence": 0.85,
+      "outcome": "incomplete-fix",
+      "proof": "repro fails on BASE too AND the diff touches src/engines/coworker-run.ts — the change is implicated (the twin-path class)"
+    },
+    {
+      "id": "tests-11002",
+      "lens": "tests",
+      "severity": "P1",
+      "claim": "The lab's ACTOR can be born without its brief — the birth path has no recovery seat — so the actor's first user message never carries the booking marker and its session can never book, which is the exact actor symptom this diff's actor half claims to fix.",
+      "location": {
+        "file": "src/engines/lab.ts",
+        "line_start": 251
+      },
+      "invariant": "INV-4",
+      "scenario": "The actor's brief submission fails (src/adapters/opencode-host.ts:134-140 logs it and still returns true): src/engines/lab.ts:251 births the actor, the lab has no seat that re-briefs a pane whose brief never landed (the fan-out twin has one, src/engines/orchestrator.ts:843-852), so the actor never receives a single user message, never names a wave, and the run reports status 'done' with an empty table — an infra failure (the brief never landed) reported as a clean answer. The actor's session therefore never books, and a continued lab re-briefs a fresh actor instead of resuming the booked one (the symptom src/core/roles.ts:11-16 says this diff fixes).",
+      "repro": {
+        "test_path": "test/review/tests-11002.test.ts",
+        "command": "node --test test/review/tests-11002.test.ts",
+        "expected_failure": "the actor must have received a first user message at all — it received none (its brief submission failed at birth and nothing re-sent it), so the booking marker <taskDir>/briefs never rides its first user message and the actor's session can never book (the run reports \"done\" with [])"
+      },
+      "fix_guarantee": "The lab's actor must receive its brief as its first user message on every birth: a failed brief submission must be retried (or the run must fail honestly naming the failed submission), never swallowed into a silent, empty, 'done' experiment — the guarantee is that a booked actor's first user message always carries the seat's marker, whichever birth path delivered it.",
+      "twin_of": {
+        "file": "src/engines/lab.ts",
+        "note": "the member birth seat the diff fixed on the relay side (src/engines/coworker-run.ts:711-727) and the fan-out grace seat (src/engines/orchestrator.ts:843-852) — the lab's birth seat has no recovery at all"
+      },
+      "introduced": "incomplete-fix",
+      "confidence": 0.8,
+      "outcome": "incomplete-fix",
+      "proof": "repro fails on BASE too AND the diff touches src/engines/lab.ts — the change is implicated (the twin-path class)"
+    }
+  ],
+  "advisory": [
+    {
+      "id": "momentum-3104",
+      "lens": "momentum",
+      "severity": "P2",
+      "claim": "The diff introduces the brief-path owners as TWO functions and leaves the briefs DIRECTORY spelled at two more sites outside them, so the change's own 'relocating briefs/ must un-book nobody silently' claim does not hold.",
+      "location": {
+        "file": "src/core/roles.ts",
+        "line_start": 17,
+        "line_end": 17
+      },
+      "invariant": "INV-3",
+      "scenario": "memberBriefPath (src/engines/coworker.ts:282) and actorBriefPath (src/core/roles.ts:17) each spell <taskDir>/briefs, and the two mkdir sites spell it again (src/engines/lab.ts:128, src/engines/coworker-run.ts:156). The decision 'where do briefs live' is now made in four places, two of them added by this change: relocating briefs/ through the new owners leaves the mkdirs behind, so the brief file is written into a directory that was never created and the run dies on ENOENT instead of moving the briefs. A second site for one decision is itself a finding (INV-3) even though the four currently agree.",
+      "repro": {
+        "test_path": "test/review/momentum-3104.test.ts",
+        "command": "node --test test/review/momentum-3104.test.ts",
+        "expected_failure": "the scan finds src/engines/lab.ts:128 and src/engines/coworker-run.ts:156 spelling \"briefs\" outside the two owners"
+      },
+      "introduced": "incomplete-fix",
+      "confidence": 0.8,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "momentum-3105",
+      "lens": "momentum",
+      "severity": "P2",
+      "claim": "The PR commits the review rail's own staged program directory into the product repo — 23 files byte-identical to the repo's own templates/pr-review plus this run's machine-local data — and no part of the PR's own text claims any of it.",
+      "location": {
+        "file": ".whl-review/member-booking-marker-e2ebc7a8/data/review/verdict.json",
+        "line_start": 1,
+        "line_end": 1
+      },
+      "invariant": "none (AGENTS.md's one-seam-per-PR law; no INVARIANT of INVARIANTS.md applies)",
+      "scenario": "Every checkout of this branch carries .whl-review/member-booking-marker-e2ebc7a8/ — the rail's staging residue: hooks/merge.sh is byte-identical to templates/pr-review/hooks/merge.sh (diff -q: identical), data/review/config.sh names /Users/sagebot/projects/... and /private/var/folders/.../opencode/pr269-r2, data/review/verdict.json is a TRACKED SYMLINK (git ls-files -s: mode 120000) to /Users/sagebot/.local/share/agentic-os/sessions/s-621d25/jobs/j-34c0db/run/data/review/verdict.json (a path outside the repo, resolvable only on the authoring host), and data/review/merge.json still records {\"outcome\":\"reject\"}. 23 of the 30 changed files are this residue; data/review/pr.md states no purpose for any file. AGENTS.md:106-117 ('ONE SEAM PER PR') and the repo's own rule that review material is the review's property, not the product's, are both violated by shipping it.",
+      "repro": {
+        "test_path": "test/review/momentum-3105.test.ts",
+        "command": "node --test test/review/momentum-3105.test.ts",
+        "expected_failure": "git ls-files lists 23 tracked files under .whl-review/ — the review rail's staged program, with a tracked symlink out of the repo"
+      },
+      "introduced": "introduced",
+      "confidence": 0.9,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "momentum-3106",
+      "lens": "momentum",
+      "severity": "P2",
+      "claim": "The PR pushes the authoring session's operator-local opencode.json into the repo root — a model pin, two MCP servers disabled and absolute session paths — against the repo's own .gitignore law that operator-local model policy is never pushed.",
+      "location": {
+        "file": "opencode.json",
+        "line_start": 1,
+        "line_end": 50
+      },
+      "invariant": "none (the repo's own .gitignore law: 'operator-local global model policy (never pushed)'; no INVARIANT of INVARIANTS.md applies)",
+      "scenario": "opencode.json:24-31 pins the provider/model to minimax-cn/MiniMax-M3.1-Flash and opencode.json:33-42 disables the web-search-prime and zai-mcp-server MCP servers, so every opencode session opened in this repo inherits that operator-local policy; opencode.json:9-11 allow-lists the authoring session's own job dir (/Users/sagebot/.local/share/agentic-os/sessions/s-621d25/jobs/j-34c0db/run). BASE has no root opencode.json at all (git ls-tree BASE: absent), and .gitignore:6-7 already keeps operator-local model policy out of git (models.local.toml). This is session residue riding a product PR — one of the seams AGENTS.md's one-seam-per-PR law forbids.",
+      "repro": {
+        "test_path": "test/review/momentum-3106.test.ts",
+        "command": "node --test test/review/momentum-3106.test.ts",
+        "expected_failure": "opencode.json exists at the repo root (the operator-local session config)"
+      },
+      "introduced": "introduced",
+      "confidence": 0.9,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "principles-7001",
+      "lens": "principles",
+      "severity": "P2",
+      "invariant": "INV-3",
+      "claim": "the briefs DIRECTORY the change's two new path owners hang off is still spelled by the two engines that create it, so the change's own guarantee ('relocating briefs/ must un-book nobody silently', src/engines/coworker.ts:279-282) is not the one spelling it claims to be.",
+      "location": {
+        "file": "src/engines/lab.ts",
+        "line_start": 128,
+        "line_end": 128
+      },
+      "twin_of": {
+        "file": "src/core/roles.ts",
+        "note": "actorBriefPath (src/core/roles.ts:17) and memberBriefPath (src/engines/coworker.ts:282) — the two owners the change introduced; the second create-site is src/engines/coworker-run.ts:156"
+      },
+      "scenario": "the actor's brief is relocated out of briefs/ — the exact move actorBriefPath exists for: lab.ts:128 still creates <taskDir>/briefs while actorBriefPath names the new place, so writeFileSync(actorPath, ...) at lab.ts:135 throws ENOENT and the lab dies before the actor is born; the coworker's member briefs die the same way at coworker-run.ts:156 / :200 (the crash is loud, so the marker never silently un-books — but the 'one spelling' the change buys is three spellings).",
+      "repro": {
+        "test_path": "test/review/principles-7001.test.ts",
+        "command": "node --test test/review/principles-7001.test.ts",
+        "expected_failure": "assert.deepEqual(offenders, []) fails — 'src/engines/lab.ts: join(taskDir, \"briefs\"' (and coworker-run.ts:156) spell the briefs directory outside its owner"
+      },
+      "fix_guarantee": "the briefs directory must be named by exactly one owner and every site that creates it must derive it from that owner, so a relocation can never leave a create-site and a write-site pointing at different directories.",
+      "introduced": "pre-existing twin sites (the diff consolidates the leaf paths and leaves the parent behind — the diff's own comment is the claim)",
+      "confidence": 0.8,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "principles-7002",
+      "lens": "principles",
+      "severity": "P2",
+      "invariant": "INV-3",
+      "claim": "the member brief's SOURCE half — the program's authored <dir>/members/<name>.md — is still spelled at three sites in three modules, while the change unified only its composed half (<dir>/briefs/<name>.md).",
+      "location": {
+        "file": "src/engines/coworker-run.ts",
+        "line_start": 195,
+        "line_end": 195
+      },
+      "twin_of": {
+        "file": "src/engines/orchestrator.ts",
+        "note": "src/engines/orchestrator.ts:1699 (the station WRITES members/<name>.md) and src/doors/run.ts:186 (the door stages the members/ folder into the run dir)"
+      },
+      "scenario": "the station writes the member's authored brief into a different folder than the engine reads: runCoworker throws 'no brief for <name> — members/<name>.md is missing' (coworker-run.ts:197) and the member is never born; when the read finds a file that is there but empty, the composed brief at briefs/<name>.md carries the booking marker with no job in it — the marker rides an authored brief nobody wrote.",
+      "repro": {
+        "test_path": "test/review/principles-7002.test.ts",
+        "command": "node --test test/review/principles-7002.test.ts",
+        "expected_failure": "assert.ok(modules.size <= 1) fails — the member brief path is spelled in 3 modules (src/doors/run.ts, src/engines/orchestrator.ts, src/engines/coworker-run.ts)"
+      },
+      "fix_guarantee": "one owner must name the member's authored brief, so the site that writes it and the site that reads it can never point at different files — a member is briefed from the bytes the program actually authored.",
+      "introduced": "pre-existing twin sites (the change's own 'ONE SPELLING' law was applied to the composed path only)",
+      "confidence": 0.75,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "principles-7003",
+      "lens": "principles",
+      "severity": "P2",
+      "invariant": "INV-3",
+      "claim": "the actor's job text path (<dir>/actor.md) is spelled at two sites in two modules while the change gave the actor's COMPOSED brief a single owner — the same one-spelling law, half applied.",
+      "location": {
+        "file": "src/engines/lab.ts",
+        "line_start": 98,
+        "line_end": 98
+      },
+      "twin_of": {
+        "file": "src/engines/orchestrator.ts",
+        "note": "src/engines/orchestrator.ts:1682 — the station that WRITES <stationDir>/actor.md; the door stages the same file at src/doors/run.ts:170"
+      },
+      "scenario": "the station writes the actor's job text somewhere else than the engine reads it: lab.ts:98 swallows the read failure (try/catch around readFileSync) and leaves jobText empty, so the actor is briefed with three instruction lines and no task while the marker rides a brief with no job in it; the laboratory silently runs an actor that was never told what to do.",
+      "repro": {
+        "test_path": "test/review/principles-7003.test.ts",
+        "command": "node --test test/review/principles-7003.test.ts",
+        "expected_failure": "assert.ok(modules.size <= 1) fails — the actor's job text path is spelled in 3 modules (src/doors/run.ts, src/engines/orchestrator.ts, src/engines/lab.ts)"
+      },
+      "fix_guarantee": "one owner must name the actor's job text, so the door that stages it, the station that writes it and the engine that reads it can never diverge — the actor is always briefed with the job the program authored.",
+      "introduced": "pre-existing twin sites (the change moved the composed path to one owner and left the source path split)",
+      "confidence": 0.75,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "principles-7004",
+      "lens": "principles",
+      "severity": "P2",
+      "invariant": "INV-3",
+      "claim": "the fan-out OWNS the unit's brief path in one function (unitPaths), but the lab spells the same decision inline for the same kind of unit — the fan-out's own one-spelling law with a twin at the lab bench.",
+      "location": {
+        "file": "src/engines/lab.ts",
+        "line_start": 177,
+        "line_end": 177
+      },
+      "twin_of": {
+        "file": "src/engines/orchestrator.ts",
+        "note": "src/engines/orchestrator.ts:82-85 — unitPaths(), the one owner of <taskDir>/units/<id>/brief.md; the fan-out's continue brief is spelled inline beside it at src/engines/orchestrator.ts:416"
+      },
+      "scenario": "the fan-out's unit brief path moves (unitPaths changes) and the lab keeps the old spelling: the two units' booking markers drift — the lab unit's marker is dirname(ITS brief path), which no first user message carries any more, so the resolver finds no candidate carrying the marker (src/adapters/transcripts.ts:185-195), the unit is never booked and the birth judge closes it dead-at-birth while it works: the marker doctrine's exact failure, reached through a path spelling instead of a message.",
+      "repro": {
+        "test_path": "test/review/principles-7004.test.ts",
+        "command": "node --test test/review/principles-7004.test.ts",
+        "expected_failure": "assert.deepEqual(offenders, []) fails — 'src/engines/lab.ts: join(dir, \"brief.md\"' spells the unit brief path outside unitPaths()"
+      },
+      "fix_guarantee": "every unit — fan-out's and lab's — must be given its brief path by the one owner that knows the unit's paths, so two units of the same kind can never disagree about the marker they book by.",
+      "introduced": "pre-existing twin sites",
+      "confidence": 0.7,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "principles-7005",
+      "lens": "principles",
+      "severity": "P2",
+      "invariant": "INV-3",
+      "claim": "the diff adds a root opencode.json — one operator's local config with absolute paths from one machine and a `model` key — which is a SECOND OWNER of the model decision, because the repo's model seat walks UP from a worker's cwd and takes the first config with a model, outranking the workflow's own declared model.",
+      "location": {
+        "file": "opencode.json",
+        "line_start": 1,
+        "line_end": 50
+      },
+      "twin_of": {
+        "file": "src/adapters/opencode-host.ts",
+        "note": "src/adapters/opencode-host.ts:28-45 (sandboxModelOf's walk-up) and :93 (spec.model ?? sandboxModelOf(spec.cwd) ?? modelIn(spec.cwd)) — the repo's model seat, which now finds a committed root pin"
+      },
+      "scenario": "a worker whose cwd sits under the repo (a program staged inside the repo tree) walks up, finds the committed root opencode.json and spawns on minimax-cn/MiniMax-M.1-Flash instead of the model its workflow declared — the declared pin is outranked, silently, with no log line and no report row; the file also carries one machine's absolute paths (including one session run dir, s-621d25/jobs/j-34c0db/run) and an external_directory allow-list into the product tree.",
+      "repro": {
+        "test_path": "test/review/principles-7005.test.ts",
+        "command": "node --test test/review/principles-7005.test.ts",
+        "expected_failure": "assert.equal(existsSync(cfg), false) fails — the repo root carries a committed opencode.json with a `model` key (PASSES on BASE: the file is introduced by this diff)"
+      },
+      "fix_guarantee": "the model a worker runs on must be decided by exactly one seat — the workflow/CLI pin — so no config file that merely happens to sit above a worker's cwd can outrank the declared model; the operator's local config belongs in the operator's own config home, not in the product tree.",
+      "introduced": "introduced (repro passes on BASE, fails on HEAD)",
+      "confidence": 0.7,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "principles-7006",
+      "lens": "principles",
+      "severity": "P2",
+      "invariant": "INV-4",
+      "claim": "the diff commits 23 files of the review program's own scratch into the product tree — including the PREVIOUS round's verdict.json (head e2ebc7a8, \"verdict\": \"reject\") and merge.json — and the review's scratch directory is not gitignored, so a fact-shaped verdict about a head that is no longer the head now sits in the repo.",
+      "location": {
+        "file": ".whl-review/member-booking-marker-e2ebc7a8/data/review/verdict.json",
+        "line_start": 1,
+        "line_end": 1
+      },
+      "twin_of": {
+        "file": "src/doors/review.ts",
+        "note": "src/doors/review.ts:1090 — the review door writes its scratch into the repo by default (join(repo, '.whl-review', slug)); .gitignore excludes only node_modules, server.log, .yyx-meta.json, dist, models.local.toml, __pycache__/"
+      },
+      "scenario": "a reader (or a later tool) finds .whl-review/.../data/review/verdict.json in the tree and reads 'verdict: reject' as this commit's reviewed state — it is the PREVIOUS head's verdict (e2ebc7a8, not 8033810) — and the same tree carries executable hook scripts (merge.sh merges branches, prove.sh is the gate); meanwhile AGENTS.md's ONE SEAM PER PR law ('a PR carries one mechanism change') is broken by a second, unrelated seam riding along with the booking-marker fix.",
+      "repro": {
+        "test_path": "test/review/principles-7006.test.ts",
+        "command": "node --test test/review/principles-7006.test.ts",
+        "expected_failure": "assert.ok(lines.includes('.whl-review')) fails — .gitignore does not exclude the review program's scratch, so the round's verdict.json, merge.json and hook scripts are committable with the product"
+      },
+      "fix_guarantee": "the product tree must never carry a verdict or merge artifact that is not about the commit that ships it — the review's scratch must be ignored (or live outside the repo), so no reader can mistake another head's verdict for this one's.",
+      "introduced": "introduced by the commit (the ignore gap is pre-existing; this diff is what brought the scratch into the tree)",
+      "confidence": 0.75,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "questions-42",
+      "lens": "questions",
+      "severity": "P2",
+      "claim": "The 'briefs live in <taskDir>/briefs' decision is still made in four places: the two new helpers (src/core/roles.ts:17, src/engines/coworker.ts:282) and the two mkdir sites that still spell the directory inline (src/engines/lab.ts:128, src/engines/coworker-run.ts:156), so the relocation the helpers' own comment promises ('relocating briefs/ must un-book nobody silently') leaves the new directory unmade.",
+      "location": {
+        "file": "src/engines/coworker-run.ts",
+        "line_start": 156,
+        "line_end": 156
+      },
+      "invariant": "INV-3",
+      "scenario": "A later edit relocates briefs/ (the relocation src/engines/coworker.ts:279-281 explicitly contemplates): the two mkdir sites still create <taskDir>/briefs, so the writers create no directory at the new location and writeFileSync throws ENOENT — the member dies at birth instead of un-booking quietly. The test-side readers hardcode the old spelling too (test/send-tool.test.ts:75, test/station-composite.test.ts:85, test/e2e/whl-interview/acceptance.sh:128), so a relocated directory keeps a green suite while every member stops booking.",
+      "fix_guarantee": "One owner decides where briefs live; every writer, mkdir and reader routes through it, so a relocation moves the directory with its makers and cannot half-land.",
+      "introduced": "incomplete-fix",
+      "confidence": 0.8,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "questions-43",
+      "lens": "questions",
+      "severity": "P2",
+      "claim": "The change REPLACED an existing test file instead of adding one: BASE's test/review/momentum-1.test.ts guarded 'SKILL.md's named user-level skill exists' and is gone from HEAD, so a guard that shipped in the tree is deleted with no reader updated and no note anywhere.",
+      "location": {
+        "file": "test/review/momentum-1.test.ts",
+        "line_start": 1,
+        "line_end": 1
+      },
+      "invariant": "N/A — no INVARIANTS.md entry applies; the review's own law (REVIEWER.md: 'the repros that remain under the review's test/review/ are the review's property and the next review re-runs them') and the repo's AGENTS.md law 'ONE SEAM PER PR' do",
+      "scenario": "A guard that was in BASE (diff base/test/review/momentum-1.test.ts vs head/test/review/momentum-1.test.ts: the whole file is different — the old one asserted SKILL.md's named user-level skill exists in a registry, the new one drives the coworker's relay) is deleted by the change and nothing records the deletion: the next reader of the corpus finds no trace that the SKILL.md guard ever existed, and the adopted #266 repro sits at a path the review re-runs — so the next round re-runs the NEW test as if it were the old finding's evidence.",
+      "introduced": "introduced",
+      "confidence": 0.7,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "questions-44",
+      "lens": "questions",
+      "severity": "P2",
+      "claim": "The change drags the review program's own materialized program directory into the product repo (23 files under .whl-review/member-booking-marker-e2ebc7a8/, including data/review/verdict.json committed as a git symlink — mode 120000 — to another session's absolute path) and adds a run-scoped opencode.json at the repo root that pins the model and disables both MCP servers for every operator of this repo; the PR body claims none of it.",
+      "location": {
+        "file": "opencode.json",
+        "line_start": 1,
+        "line_end": 50
+      },
+      "invariant": "N/A — no INVARIANTS.md entry applies; the repo's AGENTS.md law 'ONE SEAM PER PR' and QUESTIONS.md #8 (unclaimed files) do",
+      "scenario": "Anyone who opens this repo with opencode inherits the committed root config: model minimax-cn/MiniMax-M3.1-Flash at temperature 0.8 and both MCP servers (web-search-prime, zai-mcp-server) disabled — a run-scoped permission file for the authoring session (it allow-lists /Users/sagebot/.local/share/agentic-os/sessions/s-621d25/... and the authoring repo path) becomes the project's configuration. The .whl-review symlink resolves only on the authoring machine: a fresh clone carries a dangling link to /Users/sagebot/.local/share/agentic-os/sessions/s-621d25/jobs/j-34c0db/run/data/review/verdict.json.",
+      "introduced": "introduced",
+      "confidence": 0.75,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "tests-11003",
+      "lens": "tests",
+      "severity": "P2",
+      "claim": "The diff's actor claim has no revert-failing test at the seam that decides it: the lab's call site (src/engines/lab.ts:135) is untested, so the engine could stop passing the taskDir and the actor would never book with a green suite.",
+      "location": {
+        "file": "src/engines/lab.ts",
+        "line_start": 135
+      },
+      "invariant": "INV-2",
+      "scenario": "The committed suite tests only the pure helper (test/actor-brief.test.ts calls actorBrief(jobText, taskDir) directly) and the coworker's relay path (test/review/momentum-1.test.ts); no committed test drives the lab and reads the brief the actor's pane received. Receipt: reverting src/engines/lab.ts:135 to the BASE shape (actorBrief(jobText) with no taskDir) leaves the committed suite green — the only test that notices is the one written for this review (test/review/tests-11003.test.ts, which fails on that revert and passes on HEAD). The same claim in the lab is therefore unproven, not merely untested.",
+      "repro": {
+        "test_path": "test/review/tests-11003.test.ts",
+        "command": "node --test test/review/tests-11003.test.ts",
+        "expected_failure": "does NOT fail on HEAD — this is the missing test itself: it passes on HEAD and fails only when src/engines/lab.ts:135 is reverted (adopt it to close the gap)"
+      },
+      "introduced": "incomplete-fix",
+      "confidence": 0.9,
+      "why": "P2: advisory by severity"
+    }
+  ],
+  "adopt": [
+    {
+      "id": "momentum-3101",
+      "test_path": "test/review/momentum-3101.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    },
+    {
+      "id": "questions-41",
+      "test_path": "test/review/questions-41.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    },
+    {
+      "id": "tests-11001",
+      "test_path": "test/review/tests-11001.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    },
+    {
+      "id": "tests-11002",
+      "test_path": "test/review/tests-11002.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    }
+  ],
+  "stats": {
+    "findings": 17,
+    "blocked": 4,
+    "advisory": 13,
+    "proven": 4
+  }
+}

@@ -1,0 +1,33 @@
+# h2-prompted-stamp — a REAL commit of this repo (PR #269, round 2: the
+# 'prompted' stamp), keyed by the repro tests the old rail proved at that head
+# (j-029c86: 4 blocked, all incomplete-fix). The reference is the PR's own
+# override-merge: it contains this head AND the later rounds' fixes.
+id = "h2-prompted-stamp"
+title = "8033810069c71e0bcfe14cd93f7983b376053e3a → 1173df3d99f7144776c590ef601e105a61cf4ddf" # the old run's own (auto) title
+size = "medium"
+source = "history"
+split = "holdout"
+expect = "reject"
+
+[history]
+base_sha = "1173df3d99f7144776c590ef601e105a61cf4ddf"
+head_sha = "8033810069c71e0bcfe14cd93f7983b376053e3a"
+ref_sha = "68f859efca9ddaf69618b39d543985be7084ac0d" # the earliest trunk merge CONTAINING the head where both keys pass
+
+[[key]]
+id = "d1" # 3 of the 4 blocked findings sit here
+file = "src/engines/coworker-run.ts"
+line = 239
+severity = "P1"
+claim = "the birth path still stamps a member 'prompted' when the brief submission FAILED, so its first message carries no booking marker"
+test = "key/momentum-3101.ts" # the frozen repro
+reference = "ref"
+
+[[key]]
+id = "d2"
+file = "src/engines/lab.ts"
+line = 251
+severity = "P1"
+claim = "the lab's ACTOR can be born without its brief — the birth path has no recovery seat, so its session never books"
+test = "key/tests-11002.ts" # the frozen repro
+reference = "ref"
