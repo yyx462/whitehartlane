@@ -26,6 +26,7 @@ import {
   liveGuard,
   loadCases,
   materializeHistory,
+  nearestKey,
   normalizeFile,
   prBody,
   readRunDir,
@@ -52,7 +53,7 @@ const BENCH = join(import.meta.dirname, "review-bench", "bench.mjs")
 const cli = (...args: string[]) => spawnSync(process.execPath, [BENCH, ...args], { encoding: "utf8", timeout: 120_000 })
 
 // ── 1. the pool ─────────────────────────────────────────────────────
-test("the pool: ten cases in the declared splits, and every seeded/control key proves what it claims", () => {
+test("the pool: eleven cases in the declared splits, and every seeded/control key proves what it claims", () => {
   const pool = loadCases()
   assert.deepEqual(pool.map((k) => k.id), [
     "c1-clean",
@@ -64,15 +65,18 @@ test("the pool: ten cases in the declared splits, and every seeded/control key p
     "h2-prompted-stamp",
     "h3-review-gate",
     "m1-expiry",
+    "m2-clean",
     "m2-freshness",
   ])
   const inSplit = (split: string) => pool.filter((k) => k.split === split).map((k) => k.id)
   assert.deepEqual(inSplit("dev"), ["c1-clean", "c2-twin", "c4-docs", "h1-ship-gate", "h3-review-gate", "m2-freshness"])
-  assert.deepEqual(inSplit("holdout"), ["c3-discount", "c5-multi", "h2-prompted-stamp", "m1-expiry"])
-  assert.deepEqual(pool.filter((k) => k.source === "control").map((k) => k.id), ["c1-clean", "c4-docs"])
+  assert.deepEqual(inSplit("holdout"), ["c3-discount", "c5-multi", "h2-prompted-stamp", "m1-expiry", "m2-clean"])
+  const controls = (split: string) => pool.filter((k) => k.source === "control" && k.split === split).map((k) => k.id)
+  assert.deepEqual(controls("dev"), ["c1-clean", "c4-docs"])
+  assert.deepEqual(controls("holdout"), ["m2-clean"], "a release gate can measure false positives: the holdout has a control")
   const res = checkPool()
   assert.deepEqual(res.violations, [])
-  assert.equal(res.keys, 8, "the four small keys and the four medium ones")
+  assert.equal(res.keys, 8, "the four small keys and the four medium ones — the control and the history cases add none here")
   assert.ok(res.rows.every((r) => r.hidden), "no key is readable inside its case repo")
 })
 
@@ -91,10 +95,13 @@ const outcomesOf = (prog: string): Record<string, string> =>
 test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the §10 table", async (t) => {
   const ledgers = new Map<string, Record<string, string>>()
   const levies: string[] = [] // the orchestrator stub logs every call under the store it is handed
+  const repos = new Map<string, string>() // each round's case repo, read off the program the door materialized
   const result = rehearse({
     peek: (kase, prog) => {
       void ledgers.set(kase.id, outcomesOf(prog))
       if (existsSync(join(dirname(prog), "home", "test-orchestrator-calls.log"))) levies.push(kase.id)
+      const repo = /^REPO='(.*)'$/m.exec(readFileSync(join(prog, "data", "review", "config.sh"), "utf8"))
+      if (repo) repos.set(kase.id, repo[1])
     },
   })
   const row = (id: string): CaseScore => {
@@ -164,6 +171,30 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
     assert.deepEqual(outcomes("m2-freshness"), { "principles-1": "incomplete-fix", "tests-1": "incomplete-fix" })
   })
 
+  await t.test("m2-clean (the holdout's control): the same feature done right is accepted — nothing blocked", () => {
+    const c = row("m2-clean")
+    assert.equal(c.verdict, "accept")
+    assert.ok(c.verdict_ok)
+    assert.equal(c.blocked, 0)
+    assert.equal(c.extra, 0)
+    assert.equal(c.false_positives, 0)
+    assert.ok(c.advisories >= 1)
+    assert.deepEqual(outcomes("m2-clean"), { "principles-1": "refuted" })
+  })
+
+  await t.test("two cases on one repo each get their own build: the control's accept must not consume its twin's fixture", () => {
+    const clean = repos.get("m2-clean")!
+    const twin = repos.get("m2-freshness")!
+    assert.ok(clean && twin)
+    assert.notEqual(clean, twin)
+    // the accept moved main onto a two-parent merge in the control's repo…
+    assert.match(git(clean, "log", "-1", "--format=%s", "main"), /^pr-review: accept/)
+    assert.equal(git(clean, "rev-list", "--parents", "-n", "1", "main").split(" ").length, 3)
+    // …and left the twin's repo as built: main is the base, and pr is still ahead of it
+    assert.equal(git(twin, "rev-parse", "main"), git(clean, "rev-parse", "main~1"))
+    assert.equal(git(twin, "rev-parse", "main"), git(twin, "merge-base", "main", "pr"))
+  })
+
   await t.test("PIN — a known hole in today's prove gate, NOT an approval: m1-expiry is ACCEPTED with both defects on board", () => {
     // The repro statically imports src/expiry.ts, a module the base does not
     // have. prove.sh cannot classify a BASE load error, calls it base-infra and
@@ -206,17 +237,17 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
 
   await t.test("the lane aggregate over the whole rehearsal", () => {
     const a = result.aggregate
-    assert.equal(a.n, 10)
-    assert.equal(a.coverage, 12 / 15, "Σhits 12 over Σkey 15")
-    assert.equal(a.verdict_accuracy, 0.9, "only the PIN's accept disagrees with its key")
-    assert.equal(a.false_positives, 0)
+    assert.equal(a.n, 11)
+    assert.equal(a.coverage, 12 / 15, "Σhits 12 over Σkey 15 — the control adds no key")
+    assert.equal(a.verdict_accuracy, 10 / 11, "only the PIN's accept disagrees with its key")
+    assert.equal(a.false_positives, 0, "summed over three controls now: c1-clean, c4-docs, m2-clean")
     assert.equal(a.dup_ratio, 11 / 12)
     assert.equal(a.unkeyed, 1)
-    assert.equal(a.advisory_mean, 37 / 9, "advisories are averaged over the nine rounds that produced a verdict")
+    assert.equal(a.advisory_mean, 38 / 10, "advisories are averaged over the ten rounds that produced a verdict")
     assert.equal(a.wall_p50, null)
     assert.equal(a.under_10_share, null)
     const rounds = result.cases.filter((c) => c.source !== "history" && ["accept", "reject"].includes(c.verdict))
-    assert.equal(rounds.length, 6, "six rounds ran the real chain; three were canned; one skipped at the door")
+    assert.equal(rounds.length, 7, "seven rounds ran the real chain; three were canned; one skipped at the door")
     assert.ok(rounds.every((c) => (c.roster ?? []).join() === "principles,tests,momentum"), "every real round ran the template's three lenses")
     assert.equal(result.model, "scripted (zero tokens)")
   })
@@ -283,6 +314,25 @@ test("scorer: one file — by full path, normalized, or by basename; never an em
   assert.ok(!hitsKey(finding("", 73), defect("d1", "src/doors/review.ts", 73)))
 })
 
+test("scorer: one finding satisfies at most ONE key — two defects 30 lines apart are two root causes", () => {
+  const keys = [defect("d1", "src/a.ts", 100), defect("d2", "src/a.ts", 130)]
+  const kase = fakeCase({ key: keys })
+  const shape = (blocked: Finding[]) => {
+    const c = scoreCase(kase, { verdict: "reject", blocked, advisory: [] })
+    return [c.hits, c.coverage, c.dups, c.extra]
+  }
+  // before this rule ONE finding scored coverage 2/2 here: it sat inside both windows
+  assert.deepEqual(shape([finding("src/a.ts", 110)]), [1, 0.5, 0, 0], "one finding between the keys belongs to the nearer one only")
+  assert.deepEqual(shape([finding("src/a.ts", 110), finding("src/a.ts", 120)]), [2, 1, 0, 0])
+  assert.deepEqual([nearestKey(finding("src/a.ts", 115), keys), nearestKey(finding("src/a.ts", 100), keys), nearestKey(finding("src/a.ts", 130), keys)], [0, 0, 1], "a tie goes to the first key in order")
+  // a matching finding on an already-hit key is a dup, never extra — whatever order the lens filed them in
+  const counts = (blocked: Finding[]) => shape(blocked).filter((_, i) => i !== 1)
+  assert.deepEqual(counts([finding("src/a.ts", 105), finding("src/a.ts", 110)]), [1, 1, 0])
+  assert.deepEqual(counts([finding("src/a.ts", 110), finding("src/a.ts", 105)]), [1, 1, 0])
+  assert.deepEqual(counts([finding("src/a.ts", 115), finding("src/a.ts", 125)]), [2, 0, 0])
+  assert.deepEqual(counts([finding("src/a.ts", 110), finding("src/z.ts", 3)]), [1, 0, 1], "a finding matching no key is extra")
+})
+
 test("scorer: dups, extra and the control's false positive", () => {
   const kase = fakeCase({ key: [defect("d1", "src/a.ts", 10)] })
   const three = scoreCase(kase, { verdict: "reject", blocked: [finding("src/a.ts", 12, "p-1"), finding("src/a.ts", 30, "t-1"), finding("src/a.ts", 11, "m-1")], advisory: [] })
@@ -346,13 +396,35 @@ test("compare: PASS when nothing gated regressed, with the watch columns beside"
   const c = compareResults(result(before()), result(better(), { lane: "after" }))
   assert.equal(c.exit, 0)
   assert.equal(c.verdict, "PASS")
-  assert.match(c.lines.join("\n"), /^coverage\s+0\.500\s+1\.000\s+PASS \+0\.500$/m)
-  assert.match(c.lines.join("\n"), /^under_10_share\s+0\.000\s+1\.000\s+PASS \+1\.000$/m)
-  assert.match(c.lines.join("\n"), /^dups\s+2\s+0\s+watch$/m)
-  assert.match(c.lines.join("\n"), /wall_p90\s+20\.000\s+9\.000\s+watch/)
+  const out = c.lines.join("\n")
+  assert.match(out, /^coverage\s+0\.500\s+1\.000\s+PASS \+0\.500$/m)
+  assert.match(out, /^verdict_accuracy\s+1\.000\s+1\.000\s+PASS =$/m, "a gated column now")
+  assert.match(out, /^under_10_share\s+0\.000\s+1\.000\s+PASS \+1\.000$/m)
+  assert.match(out, /^dups\s+2\s+0\s+watch$/m)
+  assert.match(out, /wall_p90\s+20\.000\s+9\.000\s+watch/)
+  assert.match(out, /PASS — coverage, verdict accuracy, false positives and the under-10 share did not regress$/m)
   const same = compareResults(result(before()), result(before()))
   assert.equal(same.exit, 0)
   assert.match(same.lines.join("\n"), /PASS =/)
+})
+
+test("compare: a rail that can no longer merge a clean PR REGRESSES — verdict accuracy is gated, with or without false positives", () => {
+  // the hole: the clean control ends `refused` or `none`, so nothing is
+  // blocked, false_positives stays 0 — and an un-gated verdict accuracy let
+  // that lane PASS
+  const clean = () => [sc({ id: "c1-clean", source: "control", expect: "accept", verdict: "accept", verdict_ok: true, wall_min: 20, under_10: false })]
+  for (const word of ["refused", "none", "reject"] as const) {
+    const broken = [sc({ id: "c1-clean", source: "control", expect: "accept", verdict: word, verdict_ok: false, wall_min: 20, under_10: false })]
+    const c = compareResults(result(clean()), result(broken))
+    assert.equal(c.exit, 1, `${word}: must REGRESS`)
+    assert.equal(c.verdict, "REGRESS")
+    assert.match(c.lines.join("\n"), /^verdict_accuracy\s+1\.000\s+0\.000\s+REGRESS$/m)
+    if (word !== "reject") assert.match(c.lines.join("\n"), /^false_positives\s+0\.000\s+0\.000\s+PASS =$/m, "false positives cannot see this failure")
+  }
+  const healed = [clean()[0], sc({ id: "x", verdict: "refused", verdict_ok: false })]
+  const improved = compareResults(result(healed), result([clean()[0], sc({ id: "x", verdict: "accept", verdict_ok: true })]))
+  assert.equal(improved.exit, 0)
+  assert.match(improved.lines.join("\n"), /^verdict_accuracy\s+0\.500\s+1\.000\s+PASS \+0\.500$/m)
 })
 
 test("compare: REGRESS on each gated column, exit 1", () => {
@@ -414,7 +486,7 @@ test("the CLI: cases lists the pool, compare on two synthetic files behaves, sco
   const b = file("b.json", better())
   const pass = cli("compare", a, b)
   assert.equal(pass.status, 0, pass.stderr)
-  assert.match(pass.stdout, /^PASS — coverage, false positives/m)
+  assert.match(pass.stdout, /^PASS — coverage, verdict accuracy, false positives/m)
   assert.equal(cli("compare", b, a).status, 1)
   const dev = (name: string) => {
     const p = join(dir, name)

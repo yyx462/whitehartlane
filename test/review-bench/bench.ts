@@ -278,11 +278,35 @@ export function hitsKey(finding: Finding, k: KeyDefect): boolean {
   return sameFile && Number.isFinite(line) && Math.abs(line - k.line) <= WINDOW
 }
 
+// …and it satisfies at most ONE key: the matching key with the smallest
+// |line − key line| (a tie goes to the first key in order). Two defects 30
+// lines apart are two root causes — one finding must not score both.
+export function nearestKey(finding: Finding, keys: KeyDefect[]): number {
+  let best = -1
+  let dist = Number.POSITIVE_INFINITY
+  keys.forEach((k, i) => {
+    if (!hitsKey(finding, k)) return
+    const d = Math.abs(Number(finding.location?.line_start) - k.line)
+    if (d < dist) {
+      best = i // strictly nearer: an equal distance keeps the earlier key
+      dist = d
+    }
+  })
+  return best
+}
+
 export function scoreCase(kase: Case, verdict: Verdict | null, timing: Timing = NO_TIMING, extra: { verdict?: VerdictWord; why?: string; roster?: string[]; jid?: string; run_dir?: string } = {}): CaseScore {
   const blocked = verdict?.blocked ?? []
-  const perKey = kase.key.map((k) => blocked.filter((f) => hitsKey(f, k)).length)
-  const hits = perKey.filter((n) => n > 0).length
-  const onKey = perKey.reduce((a, n) => a + n, 0)
+  // the first finding assigned to a key hits it; every later one on that key is a dup
+  const assigned = new Array<number>(kase.key.length).fill(0)
+  let onKey = 0
+  for (const f of blocked) {
+    const i = nearestKey(f, kase.key)
+    if (i < 0) continue
+    assigned[i]++
+    onKey++
+  }
+  const hits = assigned.filter((n) => n > 0).length
   const extraN = blocked.length - onKey
   const word: VerdictWord = extra.verdict ?? (verdict?.verdict === "accept" || verdict?.verdict === "reject" ? verdict.verdict : "none")
   return {
@@ -297,7 +321,7 @@ export function scoreCase(kase: Case, verdict: Verdict | null, timing: Timing = 
     hits,
     coverage: kase.key.length ? hits / kase.key.length : null,
     blocked: blocked.length,
-    dups: Math.max(0, onKey - hits),
+    dups: onKey - hits,
     extra: extraN,
     false_positives: kase.source === "control" ? extraN : null,
     advisories: verdict?.advisory?.length ?? 0,
@@ -365,7 +389,12 @@ export function laneResult(o: { lane: string; split: string; model: string | nul
 
 // ── compare: the release gate ───────────────────────────────────────
 export type Comparison = { exit: 0 | 1 | 2; verdict: "PASS" | "REGRESS" | "REFUSED"; lines: string[] }
-const RISES = new Set(["coverage", "under_10_share"]) // higher is better; false_positives is the gated column that must not rise
+// the gated columns. RISES are the ones where higher is better; false_positives
+// must not rise. verdict_accuracy is gated because false_positives cannot see
+// the opposite failure: a rail that leaves a clean PR `refused` or `none`
+// blocks nothing (zero false positives) yet can no longer merge at all.
+const GATED = ["coverage", "verdict_accuracy", "false_positives", "under_10_share"] as const
+const RISES = new Set<string>(["coverage", "verdict_accuracy", "under_10_share"])
 
 export function compareResults(a: Result, b: Result, opts: { release?: boolean } = {}): Comparison {
   const refuse = (why: string): Comparison => ({ exit: 2, verdict: "REFUSED", lines: [why] })
@@ -393,35 +422,43 @@ export function compareResults(a: Result, b: Result, opts: { release?: boolean }
     lines.push(`${metric.padEnd(17)}${shown(metric, x).padStart(11)}${shown(metric, y).padStart(11)}   ${gate}`)
   }
   lines.push(`${"metric".padEnd(17)}${`a · ${a.lane}`.padStart(11)}${`b · ${b.lane}`.padStart(11)}   gate`)
-  for (const m of ["coverage", "false_positives", "under_10_share"] as const) row(m, a.aggregate[m], b.aggregate[m], "gate")
+  for (const m of GATED) row(m, a.aggregate[m], b.aggregate[m], "gate")
   for (const m of ["dup_ratio", "advisory_mean", "tok_in", "tok_out", "wall_p90"] as const) row(m, a.aggregate[m], b.aggregate[m], "watch")
   row("dups", sum(a.cases.map((c) => c.dups)), sum(b.cases.map((c) => c.dups)), "watch")
-  for (const m of ["verdict_accuracy", "unkeyed", "wall_p50", "wall_max"] as const) row(m, a.aggregate[m], b.aggregate[m], "info")
-  if (["coverage", "false_positives", "under_10_share"].some((m) => a.aggregate[m as keyof Aggregate] === null || b.aggregate[m as keyof Aggregate] === null)) {
+  for (const m of ["unkeyed", "wall_p50", "wall_max"] as const) row(m, a.aggregate[m], b.aggregate[m], "info")
+  if (GATED.some((m) => a.aggregate[m] === null || b.aggregate[m] === null)) {
     lines.push("n/a on a gated column: that metric was not measured on one side — it does not block (a rehearsal carries no wall time)")
   }
-  lines.push(fails.length ? `REGRESS — ${fails.join("; ")}` : "PASS — coverage, false positives and the under-10 share did not regress")
+  lines.push(fails.length ? `REGRESS — ${fails.join("; ")}` : "PASS — coverage, verdict accuracy, false positives and the under-10 share did not regress")
   if (a.split !== "holdout") lines.push("DEV SPLIT — a release needs the same result on holdout")
   return { exit: fails.length ? 1 : 0, verdict: fails.length ? "REGRESS" : "PASS", lines }
 }
 
 // ── materializing a case ────────────────────────────────────────────
-type Ctx = { root: string; home: string; built: Set<string> } // one build root, one isolated store
+type Ctx = { root: string; home: string; builds: number; roots: Map<string, string>; claimed: Set<string> } // one isolated store; one build root per builder run
 const makeCtx = (root: string): Ctx => {
   const home = join(root, "home")
   mkdirSync(home, { recursive: true })
-  return { root, home, built: new Set() }
+  return { root, home, builds: 0, roots: new Map(), claimed: new Set() }
 }
 
-// every distinct builder runs ONCE per root (fixtures.sh builds c1..c5 together)
+// One builder run serves every case on a DIFFERENT subdir of it (fixtures.sh
+// builds c1..c5 together). Two cases on the SAME repo — m2-freshness and its
+// control twin m2-clean — each get a run of their own: an accept MOVES that
+// repo's base branch, and the sibling's head would no longer be ahead of it.
 function seededRepo(kase: Case, ctx: Ctx): string {
   const builder = resolve(kase.dir, kase.build!.builder)
-  if (!ctx.built.has(builder)) {
-    const r = run("bash", [builder, ctx.root])
+  const claim = `${builder}\0${kase.build!.subdir}`
+  let root = ctx.roots.get(builder)
+  if (root === undefined || ctx.claimed.has(claim)) {
+    root = join(ctx.root, `build-${ctx.builds++}`)
+    mkdirSync(root, { recursive: true })
+    const r = run("bash", [builder, root])
     if (r.code !== 0) throw new Error(`${basename(builder)} exited ${r.code}: ${r.stderr.trim().slice(-400)}`)
-    ctx.built.add(builder)
+    ctx.roots.set(builder, root)
   }
-  const repo = join(ctx.root, kase.build!.subdir)
+  ctx.claimed.add(claim)
+  const repo = join(root, kase.build!.subdir)
   if (!existsSync(join(repo, ".git"))) throw new Error(`${kase.id}: ${basename(builder)} built nothing at ${repo}`)
   return repo
 }

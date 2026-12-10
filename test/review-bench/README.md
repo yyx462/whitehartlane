@@ -27,11 +27,15 @@ defects a correct review must find. A review is scored from its
 | `wall_min` · `lens_min` · `tok_in` · `tok_out` | born → retired, per lens born → finished, the job's `unit.tokens` |
 | `under_10` | the round took under 10 minutes |
 
-**Matching rule (mechanical).** A *blocked* finding hits a key defect iff its
-normalized `location.file` equals the key's file (full path, else basename)
+**Matching rule (mechanical).** A *blocked* finding matches a key defect iff
+its normalized `location.file` equals the key's file (full path, else basename)
 **and** `|line_start − key line| ≤ 40` — the rail's own root-cause window
-(`bucketOf` in `src/doors/stop-rule.ts`: one file, one 40-line window). One
-bug found by three lenses is one hit and two dups.
+(`bucketOf` in `src/doors/stop-rule.ts`: one file, one 40-line window). Each
+finding then satisfies **one** key only: the matching key with the smallest
+distance (a tie goes to the first key in order). The first finding assigned to
+a key hits it; every later one on that key is a dup, never `extra`. One bug
+found by three lenses is one hit and two dups; two defects 30 lines apart are
+two root causes, and one finding cannot score both.
 
 **Lane aggregate.** `coverage` = Σhits/Σkey · `verdict_accuracy` ·
 `false_positives` = Σ over control cases (`null` when the lane has none — not
@@ -91,18 +95,21 @@ keeps what it scored. Case repos and levy logs stay under
 ```
 metric              a · lane   b · lane   gate
 coverage               0.500      1.000   PASS +0.500
-false_positives          n/a        n/a   n/a
+verdict_accuracy       1.000      1.000   PASS =
+false_positives        0.000      0.000   PASS =
 under_10_share         0.000      1.000   PASS +1.000
 dup_ratio              2.000      0.000   watch
 …
-PASS — coverage, false positives and the under-10 share did not regress
+PASS — coverage, verdict accuracy, false positives and the under-10 share did not regress
 ```
 
-Exit 0 (**PASS**) iff all three hold, else exit 1 (**REGRESS**): coverage
-`b ≥ a` · false_positives `b ≤ a` · under_10_share `b ≥ a`. `dups`,
-`dup_ratio`, `advisory_mean`, tokens and `wall_p90` are printed as WATCH
-columns, not gated yet. A gated column nobody measured reads `n/a` and does not
-block.
+Exit 0 (**PASS**) iff all four hold, else exit 1 (**REGRESS**): coverage
+`b ≥ a` · verdict_accuracy `b ≥ a` · false_positives `b ≤ a` · under_10_share
+`b ≥ a`. Verdict accuracy is gated because false positives cannot see the
+opposite failure: a rail that leaves a clean PR `refused` or `none` blocks
+nothing, yet can no longer merge at all. `dups`, `dup_ratio`,
+`advisory_mean`, tokens and `wall_p90` are printed as WATCH columns, not gated
+yet. A gated column nobody measured reads `n/a` and does not block.
 
 `compare` refuses (exit 2) results with different pool hashes, splits or case
 sets: two runs that did not score the same cases are not comparable. With
@@ -123,12 +130,14 @@ prints `DEV SPLIT — a release needs the same result on holdout`.
 | h2-prompted-stamp | medium | history | holdout | reject | 2 | real commit `8033810` (PR #269 r2): 4 blocked in 2 windows |
 | h3-review-gate | long | history | dev | reject | 3 | real commit `f9eb074` (PR #252 r1): 5 blocked, 3 keyed windows |
 | m1-expiry | medium | seeded | holdout | reject | 2 | a new file that skips the ledger row + an off-by-one maximum |
+| m2-clean | medium | control | holdout | accept | 0 | accept the feature done right; any block is a false positive — the holdout's control |
 | m2-freshness | medium | seeded | dev | reject | 2 | a twin path left on the old rule + a double-counted hit |
 
 The small cases reuse `test/e2e/pr-review/fixtures.sh` (never build a small
 piece twice); the medium ones build themselves (`cases/<id>/build.sh`, fixed
 clocks — the same shas on every build); the history cases are real commits of
-this repo.
+this repo. `m2-clean` is `m2-freshness`'s control twin: the same builder's
+`ref` branch, read against the same base — what fails there passes here.
 
 ## The rehearsal (zero tokens, runs in `npm test`)
 
@@ -179,7 +188,9 @@ demotes it to advisory — so a defect that lives in a NEW file can never block.
    head and **pass** on its reference. Catch an unexpected throw and turn it
    into an assertion — prove.sh never blocks on a crash. A key is never named
    `*.test.ts`: `npm test`'s own glob would run every hidden key in this tree.
-3. `node test/review-bench/bench.mjs check` until green.
+3. `node test/review-bench/bench.mjs check` until green. Two cases may share a
+   builder; two cases on the **same** repo (same `subdir`) each get a build of
+   their own, because an accept moves that repo's base branch.
 4. To rehearse it, add `scripted/<id>.ts` (a canned mind per lens) to
    `scripted/index.ts`; to have it in the lane, add its row to the table above
    and the id list in `test/review-bench.test.ts`.
@@ -213,8 +224,9 @@ not the commit it sits on.
 - **The history key is only what the old rail proved.** `extra` on a history
   case is reported as `unkeyed`, never scored: a live lens may well find a
   real defect the old rail missed, and this bench cannot tell.
-- **The holdout has no control case**, so a release gate cannot measure
-  false positives; they are gated on dev lanes only.
+- **False positives rest on three small controls** — `c1-clean` and `c4-docs`
+  on dev, `m2-clean` on holdout. A rail that invents findings only on large
+  diffs is not caught by them.
 - **Live history rounds are not perfectly frozen.** The real store remembers
   a history head's prior rounds and hands them to `config.sh` (delta spans,
   the stop history). On today's pool every prior verdict rejected, so the

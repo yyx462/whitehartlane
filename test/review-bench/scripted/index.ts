@@ -6,6 +6,7 @@ import c2 from "./c2-twin.ts"
 import c3 from "./c3-discount.ts"
 import c5 from "./c5-multi.ts"
 import m1 from "./m1-expiry.ts"
+import m2clean from "./m2-clean.ts"
 import m2 from "./m2-freshness.ts"
 import type { MindScript } from "./mind.ts"
 
@@ -17,6 +18,7 @@ export const MINDS: Record<string, MindScript> = {
   "c3-discount": c3,
   "c5-multi": c5,
   "m1-expiry": m1,
+  "m2-clean": m2clean,
   "m2-freshness": m2,
 }
 
