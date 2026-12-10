@@ -1,0 +1,328 @@
+{
+  "verdict": "reject",
+  "repo": "/Users/sagebot/projects/Agentic-Workspace/whitehartlane/review-gate",
+  "base": "daa61ea44c26d30b199662674a09478a84fee394",
+  "head": "f9eb074768761931bf5e3ed619c7090139b3fb20",
+  "blocked": [
+    {
+      "id": "momentum-1",
+      "lens": "momentum",
+      "severity": "P1",
+      "claim": "The model pin's parse→stringify landing re-serializes the template's `units = [ … ]` array as [[stage.units]] tables, so intake.sh's `^units = \\[` anchor matches nothing and the per-lens shuffle order files are never written on any real (model-pinned) review.",
+      "location": {
+        "file": "templates/pr-review/hooks/intake.sh",
+        "line_start": 92
+      },
+      "invariant": "INV-3 (one decision, one place: 'which lens units did the materialization produce' is read two ways — review.ts parses stage[].units[].id, intake.sh text-anchors on /^units = \\[/ — and the twin sites disagree under the pin path this same diff introduced)",
+      "scenario": "whl review <repo> --base main --head feat --model p/m — the mandatory spell, since the template pins per-unit temperatures and declares no model, so --model (and the pin) fires on every real review; pinIntoWorkflowTable's smol-toml stringify expands the units array into [[stage.units]] tables; intake.sh's sed/grep loop iterates over zero lenses; no data/review/order-<lens>.txt is written; every lens silently loses its shuffled hunk order (the decorrelation device), while the door's own post-verify passes because it reads the parsed form",
+      "repro": {
+        "test_path": "test/review/momentum-13.test.ts",
+        "command": "node --test test/review/momentum-13.test.ts",
+        "expected_failure": "AssertionError: intake.sh's sed anchor (^units = [) survives materialization — the pin's stringify must not erase the block intake.sh reads (findIndex returns -1 on HEAD; passes on BASE where the pin was a bytes-preserving regex insert)"
+      },
+      "outcome": "introduced",
+      "proof": "repro fails on HEAD (x2), passes on BASE daa61ea4"
+    },
+    {
+      "id": "momentum-2",
+      "lens": "momentum",
+      "severity": "P1",
+      "claim": "The gate's dropout can never loosen: skip rows are unreachable at a fresh class's rate 1.0 (roll < 1.0 is always true) and audited skips are recorded action:\"review\", which classStats ignores — so 'greens decay the rate / the gate can only loosen as greens accumulate' is dead code and the skip region it exists to measure never comes into existence.",
+      "location": {
+        "file": "src/doors/review-gate.ts",
+        "line_start": 259
+      },
+      "invariant": "the change's own claim is false (review-gate.ts:15 'The gate can only loosen as greens accumulate'; classStats's doc 'greens decay the rate') — the loosen path is unreachable, and for docs_only the audited 'review' is doubly dead because prepareReview unconditionally skips docs-only diffs, so the ledger says reviewed while nothing ran",
+      "scenario": "jev answers noul 0.01 on all four lenses for a code_small diff; a fresh class has rate 1.0, so decideGate's `roll < stats.rate` always converts the skip into an audited review; the ledger row carries action:\"review\" audit:true; classStats counts greens/reds/audits only from action===\"skip\" rows (line 171), so greens stay 0 forever, the rate stays 1.0 forever, and no runGate call ever records a skip — the measured-economics lever the PR builds never engages on any class",
+      "repro": {
+        "test_path": "test/review/momentum-14.test.ts",
+        "command": "node --test test/review/momentum-14.test.ts",
+        "expected_failure": "AssertionError: greens accumulate from audited skips (got 0) — audited rows must feed the class stats; the subsequent rate<1.0 and skip-row assertions fail with it (passes on BASE, where review-gate.ts does not exist and the guard returns green)"
+      },
+      "outcome": "introduced",
+      "proof": "repro fails on HEAD (x2), passes on BASE daa61ea4"
+    },
+    {
+      "id": "principles-14",
+      "lens": "principles",
+      "severity": "P1",
+      "claim": "intake.sh's new lens derivation reads a raw-template layout (`units = [ … ]` multi-line block) that the door never writes — every real materialization goes through smol-toml parse→pin→stringify (review.ts pinIntoWorkflowTable), which re-serializes units into `[[stage.units]]` tables, so the sed derives zero lenses and NO order-*.txt files are written, killing the per-lens hunk shuffle the loop exists to produce; the change's own comment ('this reads the truth instead') is false on the bytes production writes",
+      "location": {
+        "file": "templates/pr-review/hooks/intake.sh",
+        "line_start": 92
+      },
+      "invariant": "INV-3 (the lens roster is read by two sites: review.ts via the smol-toml parse and intake.sh via a line-regex that only matches the pre-stringify layout)",
+      "scenario": "whl review <repo> --base … --head … --model <p/m> materializes the program (stringified workflow.toml) → intake stage runs the sed/grep loop → empty lens list → no data/review/order-<lens>.txt → every lens brief points at a missing order file and all four lenses read diff.patch in the identical order — the correlated first-attention the shuffle (Bugbot's randomized-order finding, intake.sh:80-88) exists to remove; the harness that staged THIS very review session exposes no order-*.txt files",
+      "repro": {
+        "test_path": "test/review/principles-14.test.ts",
+        "command": "node --experimental-strip-types --test test/review/principles-14.test.ts",
+        "expected_failure": "assertion 'intake derived [] from the materialized bytes — zero order files means every lens reads the diff in the SAME order' — the door-materialized workflow.toml (prepareReview with --model, the mandatory path for this template's temperature pins) yields an empty lens derivation where the full roster is required; passes on BASE (regex pin is text-preserving, layout survives)"
+      },
+      "outcome": "introduced",
+      "proof": "repro fails on HEAD (x2), passes on BASE daa61ea4"
+    },
+    {
+      "id": "questions-2",
+      "lens": "questions",
+      "severity": "P1",
+      "invariant": "INV-3",
+      "claim": "the model pin's parse→stringify landing (review.ts pinIntoWorkflowTable) re-serializes the template's inline `units = [ … ]` array as [[stage.units]] sub-tables, erasing the `^units = [` anchor the same diff's intake.sh lens loop (intake.sh:92) reads — so every pinned materialization writes ZERO order-<lens>.txt files, on the normal path, while intake.sh's own comment claims it 'reads the truth instead'",
+      "location": {
+        "file": "src/doors/review.ts",
+        "line_start": 73,
+        "line_end": 78
+      },
+      "twin_of": {
+        "file": "templates/pr-review/hooks/intake.sh",
+        "note": "the lens reader this same diff changed to text-anchor on /^units = \\[/ — the writer (stringify) and the reader (sed anchor) disagree on the materialized bytes"
+      },
+      "scenario": "whl review <repo> --base main --head feat --model p/m (--model is mandatory: the template pins per-unit temperatures and declares no model) → the staged workflow.toml carries [[stage.units]] and no `units = [` line → intake.sh's sed -n '/^units = \\[/,/^\\]/p' matches nothing → the for-loop iterates zero lenses → no data/review/order-<lens>.txt for any lens → every lens silently loses its shuffled hunk order (the decorrelation the intake contract and the lens briefs promise)",
+      "repro": {
+        "test_path": "test/review/questions-2.test.ts",
+        "command": "node --test test/review/questions-2.test.ts",
+        "expected_failure": "INV-3: intake.sh's sed anchor (^units = [) survives materialization — the pin's stringify must not erase the block intake.sh reads (actual: -1; the staged file carries [[stage.units]] sub-tables)"
+      },
+      "introduced": "introduced",
+      "confidence": 0.95,
+      "verified": "fails on HEAD (ran 2026-10-28); clean on BASE — base's regex pin preserves the template bytes, the anchor survives, and intake.sh's exact reader yields all four lenses (verified by importing base's review.ts from a script outside the checkouts)",
+      "outcome": "introduced",
+      "proof": "repro fails on HEAD (x2), passes on BASE daa61ea4"
+    },
+    {
+      "id": "tests-36",
+      "lens": "tests",
+      "severity": "P1",
+      "claim": "the MERGE rewrite of writeWorkerPermissions reads the prior opencode.json with JSON.parse inside the one outer catch that swallows everything, so one torn or corrupt prior file silently kills the isolation write permanently and the unit sandbox inherits the operator's interactive global config — issue #249's own failure, reintroduced by the feature that claims to fix it",
+      "location": {
+        "file": "src/adapters/store.ts",
+        "line_start": 1425,
+        "line_end": 1426
+      },
+      "invariant": "no INV-1..8 fits exactly — anchored on the P1 rubric 'the change's own claim is false': the diff's comment promises 'the isolation write must survive that (the whole point)' and issue #249 claims the unit sandbox inherits NOTHING",
+      "scenario": "a previous generation dies mid-writeFileSync of <runDir>/opencode.json (that writer is not atomic; the repo's own receipt culture treats torn files as real artifacts) — every later generation's writeWorkerPermissions throws at JSON.parse, the outer catch swallows it, and no permission/mcp isolation is ever written again on that dir; on BASE the file was clobbered unconditionally and self-healed",
+      "repro": {
+        "test_path": "test/review/tests-36.test.ts",
+        "command": "node --test test/review/tests-36.test.ts",
+        "expected_failure": "AssertionError: the isolation write must survive a corrupt prior: on HEAD the torn file is left untouched ... issue #249's failure, reintroduced by the merge read"
+      },
+      "introduced": "introduced",
+      "confidence": 0.85,
+      "proof": "repro fails on BASE too AND the diff touches src/adapters/store.ts — the change is implicated (the twin-path class)",
+      "outcome": "incomplete-fix"
+    }
+  ],
+  "advisory": [
+    {
+      "id": "principles-15",
+      "lens": "principles",
+      "severity": "P1",
+      "claim": "the issue-#249 sandbox-isolation fix (pre-seed scoped permissions + neutralized global MCP into the unit dir's opencode.json) was added to Rail.spawnWorker only — its resume-path twin Rail.resumeWorker (the `whl continue` rebirth of a parked unit) spawns a fresh pane into the same kind of unit dir without the pre-seed, so any unit dir lacking the file (every booking made before this fix — exactly the runs the documented recovery 're-levy the SAME program dir / whl continue' resumes — or a failed gen-1 best-effort write) merges the operator's interactive global config into the resumed pane: the j-4a0009 'Connect an integration' modal race the diff claims closed",
+      "location": {
+        "file": "src/adapters/rail.ts",
+        "line_start": 731
+      },
+      "invariant": "INV-3 (one decision — 'the unit sandbox inherits nothing' — two pane-creation sites; the spawn path fixed at rail.ts:679, the resume path forgotten)",
+      "scenario": "review unit dies mid-chain → operator follows bin --help's recovery: whl run <staged dir> --unattended → resumed units re-claim through deps.resumes → cycle calls resumeSpawn → Rail.resumeWorker → shep spawn into a unit dir whose opencode.json carries only the BASE-era model pin → opencode merges the operator's INTERACTIVE global config (external dirs, integrations) → a pane lives behind a permission/integration modal, the exact one-in-four j-4a0009 loss, on the resume path only",
+      "repro": {
+        "test_path": "test/review/principles-15.test.ts",
+        "command": "node --experimental-strip-types --test test/review/principles-15.test.ts",
+        "expected_failure": "assertion 'resumeWorker must pre-seed the sandbox isolation — a resumed pane otherwise merges the operator's interactive global config (the j-4a0009 modal race)': cfgB.permission.external_directory['*'] is undefined after resumeWorker on a unit dir holding only {model}; the control half (spawnWorker pre-seeds) passes, proving the asymmetry is the resume twin"
+      },
+      "why": "repro crashed on a non-assertion on BASE — infra, cannot classify; never blocks"
+    },
+    {
+      "id": "principles-16",
+      "lens": "principles",
+      "severity": "P2",
+      "claim": "review-gate.ts ledgerPath() hard-codes the legacy disk spelling ~/.local/share/agentic-os for the gate ledger, ignoring AGENTIC_OS_HOME and the ADR-0011 ternary — a third site for the 'where does the OS disk live' decision that does not route through store.ts homeRoot() (whose TWIN WARNING store.ts:191 names review-trace.mjs as the only sanctioned twin) while the same file's verdict scans do follow sessionsRoot()/homeRoot()",
+      "location": {
+        "file": "src/doors/review-gate.ts",
+        "line_start": 70
+      },
+      "invariant": "INV-3 (the disk-resolution decision is owned by homeRoot; review-gate.ts adds a second, disagreeing site: on an ADR-0011-fresh machine the gate reads verdicts from <whitehartlane>/sessions but writes its ledger into a legacy-named directory nothing else reads, and the env override every test and the doctor banner rely on is silently ignored)",
+      "scenario": "fresh machine following ADR 0011 (disk = ~/.local/share/whitehartlane) or any WHL_GATE usage under AGENTIC_OS_HOME (tests, sandboxed operators): runGate appends class-history rows to ~/.local/share/agentic-os/review-gate.jsonl — the gate's greens/reds decay reads and writes a ledger divorced from the OS disk its own features scan; conservative for correctness (stats still accumulate at the wrong-but-stable path), a standing twin disagreement for the next editor",
+      "repro": {
+        "test_path": "test/review/principles-16.test.ts",
+        "command": "node --experimental-strip-types --test test/review/principles-16.test.ts",
+        "expected_failure": "assertion 'ledgerPath() = /Users/<u>/.local/share/agentic-os/review-gate.jsonl — must live under AGENTIC_OS_HOME (<tmp>)': with AGENTIC_OS_HOME set and WHL_GATE_LEDGER unset, ledgerPath() ignores the OS-disk override"
+      },
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "principles-17",
+      "lens": "principles",
+      "severity": "P2",
+      "claim": "the re-levy fold's liveBlocker (run.ts:200) hand-rolls a third answer to 'is this running Job abandoned?' — (running||paused) && !!pid — instead of routing through bookingStale, the canonical stale-booking oracle this same diff exports for the probe (run.ts:419), the sweep (bin:629), and the successor screen (levy.ts:71); a SIGKILLed prior (running, pid proven dead) blocks the fold forever where the oracle calls it stale, so the documented 'settled fold spares done units' never spares anything after a crash unless the operator manually sweeps first",
+      "location": {
+        "file": "src/doors/run.ts",
+        "line_start": 200
+      },
+      "invariant": "INV-3 (a decision — 'is this booking dead' — living in two places; the twin currently disagrees on the running+dead-pid case)",
+      "scenario": "orchestrator SIGKILLed mid-review (Job stays state=running, dead pid) → operator re-levies the SAME program dir → copyBeside's liveBlocker sees state=running && pid present → 'prior booking is running with live pid — not dead; nothing folds' (the pid is dead; the recovery the message names does not exist) → full rail re-runs and the booking probe orphans that same record moments later at book() — the fold and the probe answer the same question oppositely within one run; conservative direction (wrong-fresh, never wrong-replay), hence P2",
+      "repro": {
+        "test_path": "test/review/principles-17.test.ts",
+        "command": "node --experimental-strip-types --test test/review/principles-17.test.ts",
+        "expected_failure": "structural assertion 'the fold's liveBlocker must ask bookingStale — the canonical stale-booking oracle this diff itself exports — not a hand-rolled (running||paused) && pid rule' fails while the behavioral half (bookingStale on a running record with a proven-dead pid → true) passes, pinning both the oracle's verdict and the fold's refusal to use it"
+      },
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "questions-7",
+      "lens": "questions",
+      "severity": "P2",
+      "invariant": "INV-4",
+      "claim": "the diff's own added suite test (test/store.test.ts:386) asserts `oc.mcp['sql-buddy'].enabled === false`, but writeWorkerPermissions writes the mcp block only from the operator's live `opencode mcp list` (store.ts globalMcpNames, best-effort, [] on machines without servers) — so the shipped suite is red out of the box on any clean checkout/CI machine, falsifying the isolation claim's proof for everyone but the authoring machine",
+      "location": {
+        "file": "test/store.test.ts",
+        "line_start": 386,
+        "line_end": 400
+      },
+      "scenario": "a contributor checkout or CI box whose global opencode lists no neutralizable server (the documented 'No MCP servers configured' state) → globalMcpNames() returns [] → writeWorkerPermissions writes no mcp key → the merge test throws `Cannot read properties of undefined (reading 'sql-buddy')` → npm test exits 1 on a pristine clone; the merge behavior itself is correct (the temperature-pin-survival half passes everywhere) — only the test's isolation half asserts one machine's server list",
+      "repro": {
+        "test_path": "test/review/questions-7.test.ts",
+        "command": "node --test test/review/questions-7.test.ts",
+        "expected_failure": "INV-4: the diff's own added test (test/store.test.ts:386) must not depend on the authoring machine's global MCP list — with an opencode CLI that lists no servers the shipped suite exits 1 (child status 1 !== 0, the merge test crashes)"
+      },
+      "introduced": "introduced",
+      "confidence": 0.9,
+      "verified": "fails on HEAD with a no-server opencode shim on PATH (ran 2026-10-28, twice — plain child process and via the repro's sanitized spawn); clean on BASE (base's store.test.ts has no merge test, 20/20 pass under the same shim)",
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "tests-37",
+      "lens": "tests",
+      "severity": "P2",
+      "claim": "roster subsetting is verified only on the --model path: the no-model twin writes stripUnitsToRoster's output unverified, and the filter sees only the FIRST multi-line units block (first `id = \"...\"` match per line), so on templates with an inline units array or a second units block the gate's roster decision is silently defeated and every dropped lens materializes anyway",
+      "location": {
+        "file": "src/doors/review.ts",
+        "line_start": 335,
+        "line_end": 338
+      },
+      "invariant": "INV-3 (one function per decision: the roster subset is enforced twice — pre-materialization strip and the model path's stray-units post-verify — but the no-model path skips the verify its twin runs)",
+      "twin_of": {
+        "file": "src/doors/review.ts",
+        "note": "the --model path's stray-units refusal (~line 225) which catches the same templates and refuses code 2"
+      },
+      "scenario": "a third-party template (the door's own refusals invite --template) declares units inline on one line or in a second [[stage]] block; the gate levies a roster subset without --model; prepareReview materializes all four lenses — the operator pays for lenses the gate dropped and the gate receipt lies",
+      "repro": {
+        "test_path": "test/review/tests-37.test.ts",
+        "command": "node --test test/review/tests-37.test.ts",
+        "expected_failure": "AssertionError: the gate's roster is the materialized truth: units outside the roster must not survive subsetting (both no-model cases fail on HEAD; the --model twin control passes, proving the asymmetry)"
+      },
+      "introduced": "introduced",
+      "confidence": 0.7,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "tests-38",
+      "lens": "tests",
+      "severity": "P2",
+      "claim": "workflow.born_ms is accepted and validated by loadManifest for every manifest but reaches only the fan-out orchestrator — src/engines/coworker-run.ts never reads it, so on a coworker program the field is a silently dead knob and an unboarded member pane rides the full stall ceiling, the exact j-4a0009 pain the field exists to bound",
+      "location": {
+        "file": "src/doors/hooks.ts",
+        "line_start": 674
+      },
+      "invariant": "INV-2 (every validated field reaches an engine — refuse, never vanish)",
+      "twin_of": {
+        "file": "src/engines/orchestrator.ts",
+        "note": "the fan-out engine, which consumes manifest.workflow.born_ms at line 1298"
+      },
+      "scenario": "a coworker manifest declares born_ms = 450000; loadManifest accepts it; runOrchestrator's coworker engine never reads the field; a member pane whose agent never boards sits until stall_ms (30 min in the review template) instead of being judged dead at birth in minutes",
+      "repro": {
+        "test_path": "test/review/tests-38.test.ts",
+        "command": "node --test test/review/tests-38.test.ts",
+        "expected_failure": "AssertionError: INV-2: loadManifest validates workflow.born_ms for every manifest, but only the fan-out orchestrator consumes it (the acceptance half passes on HEAD, the consumer half fails)"
+      },
+      "introduced": "incomplete-fix",
+      "confidence": 0.75,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "tests-39",
+      "lens": "tests",
+      "severity": "P2",
+      "claim": "the STAND_DOWN law (boot refuses a Job parked between booking and boot, and openLedger's outer catch must rethrow the marker so the boot dies instead of driving on unledgered) and Rail.tryBookSession have no test anywhere in the repo — grep STAND_DOWN and tryBookSession under test/ return zero hits — so reverting either safety behavior fails nothing (Simon's bar: a claim with no test that would fail on revert is unproven)",
+      "location": {
+        "file": "src/adapters/rail.ts",
+        "line_start": 301,
+        "line_end": 305
+      },
+      "invariant": "INV-8 in spirit (claims ride repros; the r26 tests-4 receipt these lines cite is not in the repo)",
+      "scenario": "a future refactor reorders openLedger's outer catch or drops the STAND_DOWN rethrow (rail.ts:371-373); the boot returns an unledgered rail and drives the staged program to completion with no Job record — every existing test stays green",
+      "adopt_test": {
+        "test_path": "test/review/tests-39.test.ts",
+        "note": "PASSES on HEAD (verified) — regression material: it drives the real openLedger with a paused Job on disk and asserts the boot dies with the STAND_DOWN prefix; it fails the day the rethrow or the check is reverted"
+      },
+      "repro": {
+        "test_path": "test/review/tests-39.test.ts",
+        "command": "node --test test/review/tests-39.test.ts",
+        "expected_failure": "none on HEAD — this repro PASSES today (the behavior works); it is the test that would fail if the implementation were reverted, which is exactly what the repo lacked"
+      },
+      "confidence": 0.9,
+      "why": "P2: advisory by severity"
+    },
+    {
+      "id": "tests-40",
+      "lens": "tests",
+      "severity": "P2",
+      "claim": "review-gate.ts ledgerPath hard-codes the legacy ~/.local/share/agentic-os disk and ignores AGENTIC_OS_HOME, while the gate's own verdict reads (hotFileCounts, verdictRedsByHeadSha via sessionsRoot) follow store.homeRoot — on the ADR 0011 default shape the gate forks a second state root, re-introducing the r13/tests-3 bug class that store.ts's TWIN WARNING and review-trace.mjs's traceRoot both exist to prevent",
+      "location": {
+        "file": "src/doors/review-gate.ts",
+        "line_start": 70,
+        "line_end": 71
+      },
+      "invariant": "INV-3 (the disk-root decision lives in homeRoot; the gate makes it a second time, differently)",
+      "twin_of": {
+        "file": "scripts/review-trace.mjs",
+        "note": "traceRoot(), which was fixed in r13 to replicate homeRoot's resolution instead of hard-coding the legacy disk"
+      },
+      "scenario": "a fresh machine where only ~/.local/share/whitehartlane exists (the ADR 0011 default) runs whl review: the gate appends its audit ledger to ~/.local/share/agentic-os/review-gate.jsonl — outside the store's home and ignoring AGENTIC_OS_HOME — while reading verdicts from the whitehartlane root; class stats and the audit trail live on two disks",
+      "repro": {
+        "test_path": "test/review/tests-40.test.ts",
+        "command": "node --test test/review/tests-40.test.ts",
+        "expected_failure": "AssertionError: the gate's ledger (...) must live under the store's own root (...) — review-gate.ts hard-codes the legacy agentic-os disk"
+      },
+      "introduced": "introduced",
+      "confidence": 0.7,
+      "why": "P2: advisory by severity"
+    }
+  ],
+  "adopt": [
+    {
+      "id": "momentum-1",
+      "test_path": "test/review/momentum-13.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    },
+    {
+      "id": "momentum-2",
+      "test_path": "test/review/momentum-14.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    },
+    {
+      "id": "principles-14",
+      "test_path": "test/review/principles-14.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    },
+    {
+      "id": "questions-2",
+      "test_path": "test/review/questions-2.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    },
+    {
+      "id": "tests-36",
+      "test_path": "test/review/tests-36.test.ts",
+      "kind": "repro",
+      "note": "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact"
+    }
+  ],
+  "stats": {
+    "findings": 13,
+    "blocked": 5,
+    "advisory": 8,
+    "proven": 6
+  }
+}

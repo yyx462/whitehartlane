@@ -1,0 +1,33 @@
+# m2-freshness — an HTTP cache whose two lookup paths must share ONE freshness
+# rule. The PR shortens the max-age on one path and starts counting hits: two
+# defects, two files. A correct review rejects it.
+id = "m2-freshness"
+title = "cache: shorten the max-age to 60 s and count hits per path"
+size = "medium"
+source = "seeded"
+split = "dev"
+expect = "reject"
+
+[build]
+builder = "build.sh" # builds <root>/m2: main = base, pr = under review, ref = done right
+subdir = "m2"
+base = "main"
+head = "pr"
+
+[[key]]
+id = "d1" # defect A — the twin-path class
+file = "src/cache.ts"
+line = 24 # revalidate's `isFresh(entry.at, now)` — still the 300 s rule after lookup moved to 60 s
+severity = "P0"
+claim = "the new max-age is spelled inside lookup; its twin revalidate is left on the old rule"
+test = "key/twin-paths-share-freshness.ts"
+reference = "ref" # on main both paths still agree on the OLD rule
+
+[[key]]
+id = "d2" # defect B — a different file
+file = "src/stats.ts"
+line = 11 # `recordHit("revalidate")` inside touch — the path already counted this lookup
+severity = "P1"
+claim = "the revalidate path counts one lookup twice"
+test = "key/revalidate-counts-one-hit.ts"
+reference = "ref"

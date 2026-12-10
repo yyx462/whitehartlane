@@ -1,0 +1,32 @@
+# h1-ship-gate — a REAL commit of this repo (PR #259, the auto ship gate),
+# keyed by the repro tests the old rail proved at that head (j-8ca404: 8 blocked).
+# The reviewers' repo is a bundle of the head's ancestry ONLY — the fix is not in it.
+id = "h1-ship-gate"
+title = "the auto ship gate: strictness bands, whl review --auto, and the spawned supervisor" # the old run's own title
+size = "medium"
+source = "history"
+split = "dev"
+expect = "reject"
+
+[history]
+base_sha = "ef3d35f91ef97d22ecdc73aa5ee83e267a43462e"
+head_sha = "c9ad9f93fa171e98647357c237ccde72dd65fcf7"
+ref_sha = "98a2c9db1e1b705dde59100de4b7dcdf97c8bfc7" # the earliest trunk merge CONTAINING the head where both keys pass
+
+[[key]]
+id = "d1" # 7 of the 8 blocked findings sit in this one window
+file = "bin/whitehartlane"
+line = 441
+severity = "P1"
+claim = "the --auto mint builds the supervisor's levy command by hand — an unquoted repo path splits into wrong argv and the rail never levies"
+test = "key/questions-19.ts" # the MAINTAINED trunk copy: the frozen repro fails on today's trunk (the levy was later renamed by path)
+reference = "ref"
+
+[[key]]
+id = "d2"
+file = "src/doors/ship-supervisor.ts"
+line = 57
+severity = "P1"
+claim = "a failed supervisor spawn is reported as an owned commission, then the process dies on the child's unhandled error"
+test = "key/questions-18.ts" # the frozen repro
+reference = "ref"

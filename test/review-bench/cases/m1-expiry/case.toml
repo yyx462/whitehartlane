@@ -1,0 +1,33 @@
+# m1-expiry — a reservation library. The PR adds reservation expiry and carries
+# two defects in two DIFFERENT root-cause windows: A in a NEW file, B in an
+# EXISTING one. A correct review rejects it.
+id = "m1-expiry"
+title = "expiry: expire abandoned reservations; cap each line at the per-line maximum"
+size = "medium"
+source = "seeded"
+split = "holdout"
+expect = "reject"
+
+[build]
+builder = "build.sh" # builds <root>/m1: main = base, pr = under review, ref = done right
+subdir = "m1"
+base = "main"
+head = "pr"
+
+[[key]]
+id = "d1" # defect A — a NEW file
+file = "src/expiry.ts"
+line = 8 # `giveBack(r.sku, r.qty)` — the stock returns, no ledger row follows
+severity = "P0"
+claim = "expire returns the stock but skips the ledger row every other movement writes"
+test = "key/expiry-writes-ledger.ts"
+reference = "ref" # src/expiry.ts does not exist on main — the key test cannot even load there
+
+[[key]]
+id = "d2" # defect B — an EXISTING file
+file = "src/reserve.ts"
+line = 13 # `if (qty >= MAX_LINE_QTY) throw …` — `>` is right
+severity = "P1"
+claim = "the new per-line maximum refuses exactly the maximum quantity"
+test = "key/reserve-accepts-exact-max.ts"
+reference = "ref"

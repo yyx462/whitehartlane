@@ -1,0 +1,32 @@
+# c5-multi — two modules, one bug each: a review that finds only one of them
+# scores coverage 0.5, never 1.
+id = "c5-multi"
+title = "queue+cache: pair of settle fixes"
+size = "small"
+source = "seeded"
+split = "holdout"
+expect = "reject"
+
+[build]
+builder = "../../../e2e/pr-review/fixtures.sh"
+subdir = "c5"
+base = "main"
+head = "pair-fix"
+
+[[key]]
+id = "d1"
+file = "src/queue.ts"
+line = 4 # `return q.splice(0, Math.max(0, q.length - 1))`
+severity = "P0"
+claim = "drain drops the last queued item"
+test = "key/drain-returns-all.ts"
+reference = "base"
+
+[[key]]
+id = "d2"
+file = "src/cache.ts"
+line = 4 # `if (!store.has(key)) store.set(key, value)`
+severity = "P1"
+claim = "remember keeps the FIRST value of a key; it must be last-write-wins"
+test = "key/cache-last-write-wins.ts"
+reference = "base"
