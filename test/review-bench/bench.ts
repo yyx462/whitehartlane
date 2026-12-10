@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-// test/review-bench/bench.ts — the review bench: scores the `whl review` rail
-// (templates/pr-review) against a frozen pool of cases, so a change to the
-// rail's MECHANISM is measured before it lands. README.md carries the protocol.
-//
-//   cases                        list the pool
-//   check [--all]                pool self-consistency: every key proves what it claims
-//   rehearse                     zero tokens: the REAL chain, scripted lens minds
-//   live …                       REAL agents — opt-in; the one verb `npm test` never calls
-//   score <run-dir> --case <id>  re-score one finished run dir
-//   compare a.json b.json        the release gate
-//   ref <old-run-dir> …          adopt a history case: pick its key, find its reference
-//
-// The bench never edits the rail. It reads the repo's own trace reader and TOML
-// parser rather than re-spelling either (a hand-rolled reader is how the rail
-// once lost a whole lens order — intake.sh's "one reader" receipt).
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
@@ -25,26 +10,22 @@ import { readTrace, sumUnitTokens } from "../../src/adapters/trace.ts"
 import { CANNED, MINDS, type Spec } from "./scripted/index.ts"
 
 const HERE = import.meta.dirname
-const ROOT = join(HERE, "..", "..") // the checkout the bench lives in: the rail under test
+const ROOT = join(HERE, "..", "..")
 const CASES_DIR = join(HERE, "cases")
 const SCRIPTED = join(HERE, "scripted")
 const WHL = join(ROOT, "bin", "whl")
 const STUB = join(ROOT, "test", "orchestrator-stub.mjs")
-const WINDOW = 40 // one file, one 40-line window — the stop rule's root-cause bucket (src/doors/stop-rule.ts)
+const WINDOW = 40
 
-// ── shell ───────────────────────────────────────────────────────────
 type Run = { code: number; out: string; stdout: string; stderr: string; killed: boolean }
 type RunOpts = { cwd?: string; env?: Record<string, string | undefined>; timeout?: number; log?: string }
-// NODE_TEST_CONTEXT never rides down: under `npm test` it turns a child
-// `node --test` into "run() called recursively" and the files are SKIPPED
+// NODE_TEST_CONTEXT must not ride down: under npm test it makes a child node --test skip its files — ADR 0018
 const BASE_ENV: Record<string, string> = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "NODE_TEST_CONTEXT")) as Record<string, string>
 
 export function run(cmd: string, args: string[], opts: RunOpts = {}): Run {
   const env: Record<string, string | undefined> = { ...BASE_ENV, ...opts.env }
   for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k]
   if (opts.log) {
-    // no pipe may stay open under a levy: a detached runner holding it would
-    // hang this call until the job ends — the output goes to a file instead
     const fd = openSync(opts.log, "w")
     try {
       const r = spawnSync(cmd, args, { cwd: opts.cwd, env, stdio: ["ignore", fd, fd], timeout: opts.timeout })
@@ -66,7 +47,6 @@ export function git(cwd: string, ...args: string[]): string {
   if (r.status !== 0) throw new Error(`git ${args.join(" ")} in ${cwd || "(cwd)"} → ${r.status}: ${String(r.stderr).trim().slice(0, 300)}`)
   return String(r.stdout).trim()
 }
-// bytes, untouched: a test file read off a commit must stay byte-identical to the one a lens froze
 const gitBytes = (cwd: string, ...args: string[]): Buffer => {
   const r = gitRun(args, cwd)
   if (r.status !== 0) throw new Error(`git ${args.join(" ")} in ${cwd} → ${r.status}: ${String(r.stderr).trim().slice(0, 300)}`)
@@ -90,8 +70,6 @@ const json = (file: string): unknown => {
   }
 }
 
-// temp dirs: mkdtemp under os.tmpdir(), removed on EVERY exit (a failed
-// assertion leaves nothing behind either)
 const tmpDirs = new Set<string>()
 export function tmp(prefix: string): string {
   const d = mkdtempSync(join(tmpdir(), prefix))
@@ -104,7 +82,6 @@ export function cleanupTmp(): void {
 }
 process.on("exit", cleanupTmp)
 
-// ── the case pool ───────────────────────────────────────────────────
 export type Size = "small" | "medium" | "long"
 export type Source = "seeded" | "history" | "control"
 export type Split = "dev" | "holdout"
@@ -183,10 +160,6 @@ export function loadCases(dir = CASES_DIR): Case[] {
   return out
 }
 
-// A key is `key/<name>.ts` in the bench and becomes `test/review/<name>.test.ts`
-// where it runs — the prove gate's own repro home, so its relative imports
-// resolve exactly as a lens's repro would. Never `*.test.ts` in the bench: the
-// lane's own glob (test/**/*.test.ts) would run every hidden key in this tree.
 const stem = (testPath: string): string => basename(testPath).replace(/(\.test)?\.ts$/, "")
 export const keyTestPath = (k: KeyDefect): string => `test/review/${stem(k.test)}.test.ts`
 const keyOf = (kase: Case, defect: string): KeyDefect => {
@@ -199,12 +172,10 @@ function walk(dir: string, out: string[] = [], base = dir): string[] {
   for (const ent of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, ent.name)
     if (ent.isDirectory()) walk(p, out, base)
-    else if (ent.name !== ".DS_Store") out.push(relative(base, p)) // Finder droppings are not pool content
+    else if (ent.name !== ".DS_Store") out.push(relative(base, p))
   }
   return out
 }
-// the pool's identity: two results with different hashes did not score the
-// same cases — `compare` refuses them
 export function poolHash(dir = CASES_DIR): string {
   const h = createHash("sha256")
   for (const rel of walk(dir).sort()) {
@@ -216,7 +187,6 @@ export function poolHash(dir = CASES_DIR): string {
   return h.digest("hex")
 }
 
-// ── the score (pure: a case + a verdict + timing) ───────────────────
 export type Finding = { id?: string; severity?: string; outcome?: string; location?: { file?: string; line_start?: number } }
 export type Verdict = { verdict?: string; blocked?: Finding[]; advisory?: Finding[] }
 export type Timing = { wall_min: number | null; lens_min: Record<string, number | null>; tok_in: number | null; tok_out: number | null }
@@ -266,10 +236,8 @@ export type Result = { lane: string; split: string; pool_hash: string; model: st
 
 const NO_TIMING: Timing = { wall_min: null, lens_min: {}, tok_in: null, tok_out: null }
 
-// prove.sh's normFile: path identity is normalized, never byte-exact
 export const normalizeFile = (p: unknown): string => normalize(String(p ?? "").replace(/^\.\//, "")).replace(/^\.\/+/, "")
-// a BLOCKED finding hits a key defect iff same file (full path, else basename)
-// and within the 40-line window of the key's representative line
+// the matching rule, and the one-key-per-finding tie-break: ADR 0018
 export function hitsKey(finding: Finding, k: KeyDefect): boolean {
   const f = normalizeFile(finding.location?.file)
   const kf = normalizeFile(k.file)
@@ -278,9 +246,6 @@ export function hitsKey(finding: Finding, k: KeyDefect): boolean {
   return sameFile && Number.isFinite(line) && Math.abs(line - k.line) <= WINDOW
 }
 
-// …and it satisfies at most ONE key: the matching key with the smallest
-// |line − key line| (a tie goes to the first key in order). Two defects 30
-// lines apart are two root causes — one finding must not score both.
 export function nearestKey(finding: Finding, keys: KeyDefect[]): number {
   let best = -1
   let dist = Number.POSITIVE_INFINITY
@@ -288,7 +253,7 @@ export function nearestKey(finding: Finding, keys: KeyDefect[]): number {
     if (!hitsKey(finding, k)) return
     const d = Math.abs(Number(finding.location?.line_start) - k.line)
     if (d < dist) {
-      best = i // strictly nearer: an equal distance keeps the earlier key
+      best = i
       dist = d
     }
   })
@@ -297,7 +262,6 @@ export function nearestKey(finding: Finding, keys: KeyDefect[]): number {
 
 export function scoreCase(kase: Case, verdict: Verdict | null, timing: Timing = NO_TIMING, extra: { verdict?: VerdictWord; why?: string; roster?: string[]; jid?: string; run_dir?: string } = {}): CaseScore {
   const blocked = verdict?.blocked ?? []
-  // the first finding assigned to a key hits it; every later one on that key is a dup
   const assigned = new Array<number>(kase.key.length).fill(0)
   let onKey = 0
   for (const f of blocked) {
@@ -337,8 +301,6 @@ export function scoreCase(kase: Case, verdict: Verdict | null, timing: Timing = 
   }
 }
 
-// nearest-rank percentiles (sort, take ceil(p·n)): honest on small lanes — no
-// interpolated minute that no case ever took
 const rank = (sorted: number[], p: number): number | null => (sorted.length ? sorted[Math.ceil((p / 100) * sorted.length) - 1] : null)
 const sum = (xs: number[]): number => xs.reduce((a, x) => a + x, 0)
 const known = (xs: (number | null | undefined)[]): number[] => xs.filter((x): x is number => x !== null && x !== undefined)
@@ -348,7 +310,6 @@ export function aggregateOf(cases: CaseScore[]): Aggregate {
   const hits = sum(keyed.map((c) => c.hits))
   const key = sum(keyed.map((c) => c.key))
   const control = cases.filter((c) => c.source === "control")
-  // noise is per REVIEW: a skip or a verdict-less round has no advisories to average in
   const reviewed = cases.filter((c) => c.verdict === "accept" || c.verdict === "reject")
   const walls = known(cases.map((c) => c.wall_min)).sort((a, b) => a - b)
   const dups = sum(cases.map((c) => c.dups))
@@ -357,7 +318,6 @@ export function aggregateOf(cases: CaseScore[]): Aggregate {
   return {
     coverage: key ? hits / key : null,
     verdict_accuracy: cases.length ? cases.filter((c) => c.verdict_ok).length / cases.length : null,
-    // a lane with no control case did not measure this — null, never a vacuous zero
     false_positives: control.length ? sum(control.map((c) => c.extra)) : null,
     dup_ratio: hits ? dups / hits : null,
     unkeyed: sum(cases.filter((c) => c.source === "history").map((c) => c.extra)),
@@ -379,7 +339,6 @@ export function laneResult(o: { lane: string; split: string; model: string | nul
     pool_hash: poolHash(),
     model: o.model,
     whl_commit: git(ROOT, "rev-parse", "HEAD"),
-    // the rail is under test in a worktree BEFORE it lands: a dirty rail is not the commit it sits on
     whl_dirty: git(ROOT, "status", "--porcelain", "--", "src", "templates", "bin", "skills", "package.json", "review-gate.toml") !== "",
     started_at: o.started_at ?? new Date().toISOString(),
     cases: o.cases,
@@ -387,12 +346,8 @@ export function laneResult(o: { lane: string; split: string; model: string | nul
   }
 }
 
-// ── compare: the release gate ───────────────────────────────────────
 export type Comparison = { exit: 0 | 1 | 2; verdict: "PASS" | "REGRESS" | "REFUSED"; lines: string[] }
-// the gated columns. RISES are the ones where higher is better; false_positives
-// must not rise. verdict_accuracy is gated because false_positives cannot see
-// the opposite failure: a rail that leaves a clean PR `refused` or `none`
-// blocks nothing (zero false positives) yet can no longer merge at all.
+// the gate columns, and why verdict accuracy is one of them: ADR 0018
 const GATED = ["coverage", "verdict_accuracy", "false_positives", "under_10_share"] as const
 const RISES = new Set<string>(["coverage", "verdict_accuracy", "under_10_share"])
 
@@ -405,7 +360,7 @@ export function compareResults(a: Result, b: Result, opts: { release?: boolean }
   if (idsA !== idsB) return refuse(`different case sets (a [${idsA}], b [${idsB}])`)
   if (opts.release && a.split !== "holdout") return refuse(`not a release gate: ${a.split} split`)
 
-  const whole = new Set(["dups", "unkeyed", "tok_in", "tok_out"]) // counts print as counts — "2", never "2.000"
+  const whole = new Set(["dups", "unkeyed", "tok_in", "tok_out"])
   const lines: string[] = []
   const fails: string[] = []
   const shown = (metric: string, n: number | null): string => (n === null ? "n/a" : whole.has(metric) ? String(n) : n.toFixed(3))
@@ -434,18 +389,13 @@ export function compareResults(a: Result, b: Result, opts: { release?: boolean }
   return { exit: fails.length ? 1 : 0, verdict: fails.length ? "REGRESS" : "PASS", lines }
 }
 
-// ── materializing a case ────────────────────────────────────────────
-type Ctx = { root: string; home: string; builds: number; roots: Map<string, string>; claimed: Set<string> } // one isolated store; one build root per builder run
+type Ctx = { root: string; home: string; builds: number; roots: Map<string, string>; claimed: Set<string> }
 const makeCtx = (root: string): Ctx => {
   const home = join(root, "home")
   mkdirSync(home, { recursive: true })
   return { root, home, builds: 0, roots: new Map(), claimed: new Set() }
 }
 
-// One builder run serves every case on a DIFFERENT subdir of it (fixtures.sh
-// builds c1..c5 together). Two cases on the SAME repo — m2-freshness and its
-// control twin m2-clean — each get a run of their own: an accept MOVES that
-// repo's base branch, and the sibling's head would no longer be ahead of it.
 function seededRepo(kase: Case, ctx: Ctx): string {
   const builder = resolve(kase.dir, kase.build!.builder)
   const claim = `${builder}\0${kase.build!.subdir}`
@@ -463,9 +413,7 @@ function seededRepo(kase: Case, ctx: Ctx): string {
   return repo
 }
 
-// git refuses a ref-less bundle ("Refusing to create empty bundle") and a temp
-// ref in the bench's own repo would show in every sibling worktree — so each
-// bundle is cut from a throwaway --shared clone, the one place a private ref is free.
+// cut from a throwaway clone: a temp ref in this repo would show in every sibling worktree — ADR 0018
 function cutBundle(source: string, sha: string, branch: string, file: string): void {
   const stage = join(tmp("whl-bench-stage-"), "stage")
   git("", "clone", "-q", "--shared", "--no-checkout", source, stage)
@@ -473,35 +421,28 @@ function cutBundle(source: string, sha: string, branch: string, file: string): v
   git(stage, "symbolic-ref", "HEAD", `refs/heads/${branch}`)
   git(stage, "bundle", "create", file, "HEAD", `refs/heads/${branch}`)
 }
-// a clone holding ONLY sha's ancestry — nothing later exists in it to fetch or show
 function cloneAncestry(source: string, sha: string, branch: string, dest: string): string {
   const bundle = `${dest}.bundle`
   mkdirSync(dirname(dest), { recursive: true })
   cutBundle(source, sha, branch, bundle)
   git("", "clone", "-q", bundle, dest)
   rmSync(bundle, { force: true })
-  git(dest, "remote", "remove", "origin") // the bundle was the whole world; there is nothing to fetch
+  git(dest, "remote", "remove", "origin")
   return dest
 }
-// the reviewers' repo for a history case: the head's ancestry on `pr`, the
-// trunk it grew from on `master` — the two names `whl review` is handed
 export function materializeHistory(kase: Case, dest: string, source = ROOT): { repo: string; base: string; head: string } {
   cloneAncestry(source, kase.history!.head_sha, "pr", dest)
   git(dest, "branch", "master", kase.history!.base_sha)
   return { repo: dest, base: "master", head: "pr" }
 }
 
-// a detached checkout of one sha, the way prove.sh materializes a side —
-// never the case repo's own working tree (a stray key file there is a leak
-// every reviewer can read)
 function detachedCheckout(repo: string, sha: string): string {
   const dir = join(tmp("whl-bench-co-"), "co")
   git(repo, "worktree", "add", "--detach", dir, sha)
   return dir
 }
 
-const depsLock = new Map<string, string>() // checkout → the lockfile it had when npm ci last ran
-// prove.sh's own precondition: a checkout with a package.json gets its deps first
+const depsLock = new Map<string, string>()
 function ensureDeps(checkout: string): void {
   if (!existsSync(join(checkout, "package.json"))) return
   const lock = gitOk(checkout, "rev-parse", "HEAD:package-lock.json") ? git(checkout, "rev-parse", "HEAD:package-lock.json") : ""
@@ -512,22 +453,16 @@ function ensureDeps(checkout: string): void {
 }
 
 export type Outcome = "pass" | "fail" | "load-error" | "runtime-error" | "killed"
-// `npm test`'s lane guards, never a bare `node --test`: a history key is this
-// repo's own test at an old commit, and bare it skips the teardown — one that
-// drives a door could levy a REAL workflow or leave a detached watcher (the
-// leaked-lens and 2026-11-04 receipts). The stub is the bench checkout's: the
-// old heads predate the sweep file, and the contract is unchanged.
+// npm test's lane guards, never a bare node --test: ADR 0018
 const LANE_FLAGS = ["--experimental-strip-types", "--import", join(ROOT, "test", "sweep-on-exit.mjs")]
 const laneEnv = (): Record<string, string> => ({
-  AGENTIC_OS_HOME: tmp("whl-bench-home-"), // an empty store: a key's outcome never depends on this machine's history
+  AGENTIC_OS_HOME: tmp("whl-bench-home-"),
   AGENTIC_OS_NOTIFY: "0",
-  AGENTIC_OS_ORCHESTRATOR: STUB, // a test that drives a door must never book a real workflow
-  SHEP_SCOPE: "whl-test", // the lane's own scope label
-  WHL_JEV_BIN: "/nonexistent-jev", // the gate's judge is a model call: down = the deterministic fail-safe full rail
+  AGENTIC_OS_ORCHESTRATOR: STUB,
+  SHEP_SCOPE: "whl-test",
+  WHL_JEV_BIN: "/nonexistent-jev",
 })
 
-// prove.sh's classification (runRepro): "fails" = nonzero WITH an AssertionError
-// — a load error is not a fail, a crash is not a proven fact, a killed run is infra
 function runTest(checkout: string, testPath: string, timeoutMs = 60_000): Outcome {
   const r = run("node", [...LANE_FLAGS, "--test", testPath], { cwd: checkout, env: laneEnv(), timeout: timeoutMs })
   if (r.killed) return "killed"
@@ -536,7 +471,6 @@ function runTest(checkout: string, testPath: string, timeoutMs = 60_000): Outcom
   if (!/^✔/m.test(r.out) && /ERR_MODULE_NOT_FOUND|Cannot find (module|package)|SyntaxError|ERR_UNSUPPORTED/.test(r.out)) return "load-error"
   return "runtime-error"
 }
-// drop a test where it expects to live, run it, remove it — prove.sh's own move
 function testWith(checkout: string, testPath: string, bytes: Buffer): Outcome {
   const dest = join(checkout, testPath)
   mkdirSync(dirname(dest), { recursive: true })
@@ -547,7 +481,6 @@ function testWith(checkout: string, testPath: string, bytes: Buffer): Outcome {
     rmSync(dest, { force: true })
   }
 }
-// a key test tracked in a case repo is a key the reviewers can read
 function exposedKeys(repo: string, shas: string[], kase: Case): string[] {
   const blobs = new Map(kase.key.map((k) => [git(repo, "hash-object", join(kase.dir, k.test)), k.id]))
   const out: string[] = []
@@ -561,7 +494,6 @@ function exposedKeys(repo: string, shas: string[], kase: Case): string[] {
   return out
 }
 
-// ── check: the pool proves what it claims ───────────────────────────
 type KeyRun = { k: KeyDefect; onHead: Outcome; onRef: Outcome }
 type CheckCase = { kase: Case; built: boolean; refs: string; hidden: boolean; keys: KeyRun[]; problems: string[] }
 
@@ -600,18 +532,16 @@ function checkHistory(kase: Case, source = ROOT): CheckCase {
   const head = materializeHistory(kase, join(work, "head"), source)
   row.built = shaOf(head.repo, h.head_sha) === h.head_sha
   const baseOk = shaOf(head.repo, h.base_sha) === h.base_sha && gitOk(head.repo, "merge-base", "--is-ancestor", h.base_sha, h.head_sha)
-  // isolation by construction, proven: the reference (the fix) is not in the reviewers' world
   if (gitOk(head.repo, "cat-file", "-e", `${h.ref_sha}^{commit}`)) row.problems.push(`${kase.id}: ref ${h.ref_sha.slice(0, 10)} is reachable in the reviewers' clone — the bundle leaked a later commit`)
   const ref = cloneAncestry(source, h.ref_sha, "ref", join(work, "ref"))
   row.refs = baseOk && shaOf(ref, h.ref_sha) === h.ref_sha ? "ok" : "MISSING base or ref"
-  // a reference that does not CONTAIN the head clears the keys by the change's absence, not by its fix
   if (!gitOk(ref, "cat-file", "-e", `${h.head_sha}^{commit}`)) row.problems.push(`${kase.id}: ref ${h.ref_sha.slice(0, 10)} does not contain the head — it cannot show the head's defects fixed`)
   const exposed = exposedKeys(head.repo, [h.head_sha], kase)
   row.hidden = exposed.length === 0
   for (const e of exposed) row.problems.push(`${kase.id}: key ${e} — the answer key is readable in the reviewers' repo`)
   const headCo = detachedCheckout(head.repo, h.head_sha)
   const refCo = detachedCheckout(ref, h.ref_sha)
-  for (const co of [headCo, refCo]) ensureDeps(co) // this repo's tests import its own deps
+  for (const co of [headCo, refCo]) ensureDeps(co)
   for (const k of kase.key) row.keys.push({ k, onHead: testWith(headCo, keyTestPath(k), readFileSync(join(kase.dir, k.test))), onRef: testWith(refCo, keyTestPath(k), readFileSync(join(kase.dir, k.test))) })
   return row
 }
@@ -653,9 +583,6 @@ function checkTable(res: ReturnType<typeof checkPool>): string {
   return table(head, body)
 }
 
-// ── a finished run dir ──────────────────────────────────────────────
-// the job's own trace: <sessions>/<sid>/jobs/<jid>/events.tsv (trace.ts's
-// jobTracePath) — born → retired, per lens born → finished, unit.tokens
 export function timingOf(runDir: string): Timing {
   const none: Timing = { wall_min: null, lens_min: {}, tok_in: null, tok_out: null }
   const trace = join(runDir, "..", "events.tsv")
@@ -665,17 +592,14 @@ export function timingOf(runDir: string): Timing {
   const retired = [...rows].reverse().find((r) => r.kind === "job.retired")?.ts_ms
   const lens_min: Record<string, number | null> = {}
   for (const lens of rosterOf(runDir)) {
-    const b = rows.find((r) => r.kind === "pane.born" && r.stage === `w-${lens}`)?.ts_ms // first birth
-    const fin = [...rows].reverse().find((r) => r.kind === "unit.finished" && r.stage === lens)?.ts_ms // last finish (a retry re-settles)
+    const b = rows.find((r) => r.kind === "pane.born" && r.stage === `w-${lens}`)?.ts_ms
+    const fin = [...rows].reverse().find((r) => r.kind === "unit.finished" && r.stage === lens)?.ts_ms
     lens_min[lens] = b !== undefined && fin !== undefined ? (fin - b) / 60_000 : null
   }
   const tok = sumUnitTokens(trace)
   return { wall_min: born !== undefined && retired !== undefined ? (retired - born) / 60_000 : null, lens_min, tok_in: tok?.input ?? null, tok_out: tok?.output ?? null }
 }
 
-// the lens roster: the door's handoff when the run carries one; an older run
-// (before that handoff existed) is read the way the door derives it — smol-toml
-// over the staged workflow.toml, never a text grep
 function rosterOf(runDir: string): string[] {
   const handoff = lines(join(runDir, "data", "review", "lenses.txt"))
   if (handoff.length) return handoff
@@ -690,7 +614,6 @@ function rosterOf(runDir: string): string[] {
 type RunState = { verdict: Verdict | null; outcome: string | null; roster: string[]; timing: Timing }
 export function readRunDir(runDir: string): RunState {
   const data = join(runDir, "data", "review")
-  // merge.sh APPENDS one marker per run; the newest is the commission's end
   const merges = lines(join(data, "merge.json")).flatMap((l) => {
     try {
       return [JSON.parse(l) as { outcome?: string }]
@@ -700,22 +623,17 @@ export function readRunDir(runDir: string): RunState {
   })
   return {
     verdict: json(join(data, "verdict.json")) as Verdict | null,
-    // the commission ends with the MERGE, not the verdict: a merge stage that
-    // refused overrode what prove wrote (merge.sh's outcome marker)
     outcome: merges.length ? (merges[merges.length - 1].outcome ?? null) : null,
     roster: rosterOf(runDir),
     timing: timingOf(runDir),
   }
 }
 const asWord = (outcome: string | null | undefined): VerdictWord | undefined => (outcome === "accept" || outcome === "reject" || outcome === "refused" ? outcome : undefined)
-// one finished run dir → one case score (rehearse, score and live all read a round this way)
 export function scoreRunDir(kase: Case, runDir: string, extra: { jid?: string; why?: string } = {}): CaseScore {
   const state = readRunDir(runDir)
   return scoreCase(kase, state.verdict, state.timing, { verdict: asWord(state.outcome), roster: state.roster, jid: extra.jid, run_dir: runDir, why: extra.why })
 }
 
-// `whl jobs`, the way the drill reads it: the row whose first field is the
-// job id, the state in the second, the run dir in the last
 export function jobRow(jobsOut: string, jid: string): { state: string; dir: string } | null {
   for (const line of jobsOut.split("\n")) {
     const f = line.trim().split(/\s+/)
@@ -724,17 +642,14 @@ export function jobRow(jobsOut: string, jid: string): { state: string; dir: stri
   return null
 }
 
-// ── rehearse: the real chain, scripted minds ────────────────────────
 const rehearsalEnv = (home: string): Record<string, string> => ({
-  AGENTIC_OS_HOME: home, // an empty store: no verdict, ledger row or job lands in the real one
+  AGENTIC_OS_HOME: home,
   AGENTIC_OS_NOTIFY: "0",
-  AGENTIC_OS_ORCHESTRATOR: STUB, // a materialize-only drive must never book a real workflow (the leaked-lens receipt)
-  WHL_GATE: "off", // the jev gate is a model call that ledgers into the store's review history
-  WHL_JEV_BIN: "/nonexistent-jev", // and should that kill-switch ever be renamed: a gate that runs finds no judge and fails safe
+  AGENTIC_OS_ORCHESTRATOR: STUB,
+  WHL_GATE: "off",
+  WHL_JEV_BIN: "/nonexistent-jev",
 })
 
-// the door WITHOUT --from/--unattended only materializes and prints a receipt
-// (a docs-only diff prints a skip receipt and materializes nothing)
 function materialize(kase: Case, repo: string, prog: string, home: string): { skipped: boolean; receipt: string } {
   const r = run("bash", [WHL, "review", repo, "--base", kase.build!.base, "--head", kase.build!.head, "--out", prog, "--title", kase.title], { env: rehearsalEnv(home), timeout: 120_000 })
   const receipt = (r.stdout + r.stderr).trim().split("\n").filter((l) => /^(review|gate):/.test(l)).join(" · ")
@@ -759,8 +674,6 @@ function coverageMd(prog: string, lens: string, findings: Record<string, unknown
   ].join("\n")
 }
 
-// a scripted mind writes exactly what a lens writes (SCHEMA.md): findings.jsonl
-// + coverage.md, its repro tests under data/review/head/test/review/
 function writeMind(prog: string, kase: Case, lens: string, specs: Spec[]): void {
   const unit = join(prog, "units", lens)
   mkdirSync(unit, { recursive: true })
@@ -778,7 +691,7 @@ function writeMind(prog: string, kase: Case, lens: string, specs: Spec[]): void 
     if (s.kind === "key") {
       const k = keyOf(kase, s.defect)
       const line = s.line ?? k.line
-      writeRepro(testPath, readFileSync(join(kase.dir, k.test))) // the hidden test IS the repro, under the finding's own name
+      writeRepro(testPath, readFileSync(join(kase.dir, k.test)))
       findings.push({ id, lens, severity: s.severity, claim: k.claim, location: { file: k.file, line_start: line }, scenario: k.claim, repro: reproOf(testPath, k.claim), fix_guarantee: "scripted rehearsal finding: a sound fix keeps the key test green" })
       sites.push(`${k.file}:${line}`)
     } else if (s.kind === "refuted") {
@@ -794,8 +707,6 @@ function writeMind(prog: string, kase: Case, lens: string, specs: Spec[]): void 
   writeFileSync(join(unit, "coverage.md"), coverageMd(prog, lens, findings, sites))
 }
 
-// the real hooks in the real materialized program, the way test/pr-review.test.ts
-// drives them: intake → (per lens: mind, findings-check) → prove → divide → merge
 function driveChain(kase: Case, prog: string): void {
   const hook = (name: string, env: Record<string, string> = {}) => run("bash", [`hooks/${name}`], { cwd: prog, env, timeout: 600_000 })
   const must = (r: Run, what: string) => {
@@ -804,22 +715,19 @@ function driveChain(kase: Case, prog: string): void {
   must(hook("intake.sh"), "intake.sh")
   for (const lens of lines(join(prog, "data", "review", "lenses.txt"))) {
     writeMind(prog, kase, lens, MINDS[kase.id]?.[lens] ?? [])
-    must(hook("findings-check.sh", { WHL_UNIT: lens }), `findings-check.sh (${lens})`) // the lens stage's shape law, driven standalone
+    must(hook("findings-check.sh", { WHL_UNIT: lens }), `findings-check.sh (${lens})`)
   }
   must(hook("prove.sh"), "prove.sh")
   must(hook("divide.sh"), "divide.sh")
-  const merge = hook("merge.sh") // 0 = accepted and merged, 1 = rejected or refused — merge.json says which
+  const merge = hook("merge.sh")
   if (merge.code !== 0 && merge.code !== 1) throw new Error(`${kase.id}: merge.sh exited ${merge.code}: ${merge.out.trim().slice(-600)}`)
 }
 
-// peek: the test lane reads a program's own receipts (ledger.jsonl) before the
-// temp root goes away — the rehearsal's artifacts exist only inside this call
 export function rehearse(opts: { ids?: string[]; peek?: (kase: Case, prog: string) => void } = {}): Result {
   const ctx = makeCtx(tmp("whl-bench-rehearse-"))
   const scores: CaseScore[] = []
   for (const kase of loadCases().filter((kase) => !opts.ids || opts.ids.includes(kase.id))) {
     if (kase.source === "history") {
-      // canned: the old rail's real verdict at that head — the rehearsal does not re-run it
       const canned = CANNED[kase.id]
       if (!canned || !existsSync(join(SCRIPTED, canned))) throw new Error(`${kase.id}: rehearse needs the old rail's verdict.json at scripted/${kase.id}.verdict.json`)
       scores.push(scoreCase(kase, json(join(SCRIPTED, canned)) as Verdict | null, NO_TIMING, { why: "canned: the old rail's real verdict" }))
@@ -839,7 +747,6 @@ export function rehearse(opts: { ids?: string[]; peek?: (kase: Case, prog: strin
   return laneResult({ lane: "rehearse", split: "all", model: "scripted (zero tokens)", cases: scores })
 }
 
-// ── live: REAL agents (opt-in) ──────────────────────────────────────
 const LIVE_SAFETY = "live levies REAL pr-review jobs into the real store"
 type LiveOpts = {
   lane: string
@@ -853,23 +760,17 @@ type LiveOpts = {
   maxPolls?: number
   say?: (line: string) => void
 }
-const stamp = (d = new Date()): string => d.toISOString().slice(0, 16).split("-").join("").replace("T", "-").replace(":", "") // YYYYMMDD-HHMM
+const stamp = (d = new Date()): string => d.toISOString().slice(0, 16).split("-").join("").replace("T", "-").replace(":", "")
 
-// pr.md of an old run = the door's own header (title, shas, file list) + the
-// author's body. intake.sh rebuilds that header from the same shas, so only the
-// body rides as --body-file — the reviewer reads exactly the old pr.md, once.
 export function prBody(prMd: string): string | null {
   const all = prMd.split("\n")
   const at = all.findIndex((l) => l.startsWith("BASE ") && l.includes("  <-  HEAD "))
   let body = at < 0 ? all : all.slice(at + 1)
-  while (body.length && body[0].trim() === "") body = body.slice(1) // the blank under the shas
-  while (body.length && body[0].startsWith("- ")) body = body.slice(1) // the file list
+  while (body.length && body[0].trim() === "") body = body.slice(1)
+  while (body.length && body[0].startsWith("- ")) body = body.slice(1)
   return body.join("\n").trim() || null
 }
 
-// the safety rail, on its own so the test lane can pin it WITHOUT ever calling
-// live: the stub and an isolated home are the rehearsal's guards, and under
-// live they would silently book nothing (or book into a sandbox) while real panes open
 export function liveGuard(env: Record<string, string | undefined> = process.env): void {
   for (const v of ["AGENTIC_OS_ORCHESTRATOR", "AGENTIC_OS_HOME"]) {
     if (env[v]) throw new Error(`live: unset ${v} (${env[v]}) — ${LIVE_SAFETY} through the real orchestrator and store; the stub is the rehearsal's guard`)
@@ -878,16 +779,15 @@ export function liveGuard(env: Record<string, string | undefined> = process.env)
 
 export function live(opts: LiveOpts): Result {
   liveGuard()
-  const say = opts.say ?? ((line: string) => console.error(`live: ${line}`)) // a lane can run for hours: one line per case
+  const say = opts.say ?? ((line: string) => console.error(`live: ${line}`))
   const scratch = opts.scratch ?? join(homedir(), ".scratch", "whl-review-bench", `live-${opts.lane.replace(/[^A-Za-z0-9._-]+/g, "-")}-${stamp()}`)
-  const ctx = makeCtx(join(scratch, "build")) // NOT a tracked tmp: a live case repo outlives the levy that reads it
+  const ctx = makeCtx(join(scratch, "build"))
   const started_at = new Date().toISOString()
   let model: string | null = opts.model ?? null
   const cases: CaseScore[] = []
   const done = (c: CaseScore): void => {
     cases.push(c)
     say(`${c.id} → ${c.verdict}${c.jid ? ` (job ${c.jid})` : ""}`)
-    // written after EVERY case: a lane that dies keeps what it scored
     mkdirSync(dirname(opts.out), { recursive: true })
     writeFileSync(opts.out, JSON.stringify(laneResult({ lane: opts.lane, split: opts.split ?? "all", model, cases, started_at }), null, 2) + "\n")
   }
@@ -898,15 +798,11 @@ export function live(opts: LiveOpts): Result {
     const prog = join(scratch, `${kase.id}-prog`)
     const body = kase.source === "history" ? prBody(readFileSync(join(kase.dir, "pr.md"), "utf8")) : null
     if (body) writeFileSync(join(scratch, `${kase.id}-body.md`), body)
-    // the old drill's proven call. WHL_GATE=off: the drill's receipts predate
-    // the jev gate, which can SKIP a case and whose ledger learns from the real
-    // store — a stochastic front door makes two lanes incomparable. --gate opts in.
     const r = run("bash", [WHL, "review", repo.repo, "--base", repo.base, "--head", repo.head, "--out", prog, "--title", kase.title, ...(body ? ["--body-file", join(scratch, `${kase.id}-body.md`)] : []), ...(opts.model ? ["--model", opts.model] : []), "--force", "--unattended"], { env: { WHL_GATE: opts.gate ? undefined : "off" }, log: `${prog}.log`, timeout: 600_000 })
     const jid = /^job: (\S+)$/m.exec(r.stdout)?.[1]
-    model ??= /^model: (\S+)/m.exec(r.stdout)?.[1] ?? null // what the door actually pinned
+    model ??= /^model: (\S+)/m.exec(r.stdout)?.[1] ?? null
     const receipt = r.stdout.trim().split("\n").filter((l) => /^(review|gate):/.test(l)).join(" · ")
     if (!jid) {
-      // no job levied: a docs-only skip is the one legal reason
       const word: VerdictWord = /^(review|gate): skip — (docs-only|class docs_only)/m.test(r.stdout) ? "skip" : "none"
       done(scoreCase(kase, null, NO_TIMING, { verdict: word, why: receipt || `the door exited ${r.code} with no job` }))
       continue
@@ -915,7 +811,7 @@ export function live(opts: LiveOpts): Result {
     const jobs = () => jobRow(run("bash", [WHL, "jobs"], { timeout: 120_000 }).stdout, jid)
     let row = jobs()
     for (let i = 0; row && row.state === "running" && i < (opts.maxPolls ?? 240); i++) {
-      spawnSync("sleep", [String(opts.pollSeconds ?? 20)]) // 20 s × 240 = the 80-minute cap
+      spawnSync("sleep", [String(opts.pollSeconds ?? 20)])
       row = jobs()
     }
     if (!row || row.state === "running" || !existsSync(row.dir)) {
@@ -927,13 +823,11 @@ export function live(opts: LiveOpts): Result {
   return laneResult({ lane: opts.lane, split: opts.split ?? "all", model, cases, started_at })
 }
 
-// ── ref: adopt a history case from an old run dir ───────────────────
 export type RefAttempt = { origin: "frozen" | "maintained"; head: Outcome; trunk: Outcome | null; passAt: number | null }
 export type RefCandidate = { finding: string; severity: string; outcome: string; test: string; attempts: RefAttempt[]; kept: RefAttempt | null }
 export type RefCluster = { file: string; line: number; findings: Finding[]; candidates: RefCandidate[] }
 export type RefSearch = { clusters: RefCluster[]; shas: string[]; ref: number | null; notDescendants: number }
 
-// trunk merge commits after the head's date, oldest first, the tip last
 function trunkCandidates(source: string, trunk: string, headSha: string): string[] {
   const since = git(source, "show", "-s", "--format=%cI", headSha)
   const tip = git(source, "rev-parse", trunk)
@@ -947,12 +841,6 @@ function trunkCandidates(source: string, trunk: string, headSha: string): string
   return [...merges, tip]
 }
 
-// One key per root-cause cluster (one file, one 40-line window): the first
-// candidate that FAILS on the head, is GREEN on today's trunk, and passes on
-// the earliest trunk merge CONTAINING the head. Bytes: the lens's frozen repro
-// first; when drift has outdated that, the copy the trunk adopted and maintains
-// (h1: all seven frozen repros of its largest cluster fail on today's trunk;
-// five of their maintained copies are sound keys).
 export function findRef(runDir: string, baseSha: string, headSha: string, opts: { source?: string; trunk?: string } = {}): RefSearch {
   const source = opts.source ?? ROOT
   const trunk = opts.trunk ?? "master"
@@ -960,7 +848,6 @@ export function findRef(runDir: string, baseSha: string, headSha: string, opts: 
   const blocked = ((json(join(data, "verdict.json")) as Verdict | null)?.blocked ?? []) as (Finding & { repro?: { test_path?: string } })[]
   const order = new Map(blocked.map((f, i) => [f, i]))
   const lineOf = (f: Finding) => Number(f.location?.line_start ?? 0)
-  // root-cause clusters: one file, one 40-line window, anchored on its smallest line
   const byFile = new Map<string, Finding[]>()
   for (const f of blocked) byFile.set(normalizeFile(f.location?.file), [...(byFile.get(normalizeFile(f.location?.file)) ?? []), f])
   const clusters: RefCluster[] = []
@@ -976,16 +863,12 @@ export function findRef(runDir: string, baseSha: string, headSha: string, opts: 
   }
   clusters.sort((a, b) => Math.min(...a.findings.map((f) => order.get(f)!)) - Math.min(...b.findings.map((f) => order.get(f)!)))
 
-  // only a trunk commit that CONTAINS the head can show the head's defects fixed:
-  // an earlier merge passes the keys because the change is simply absent (h1's
-  // PR reached the trunk by an override-merge two days after its head)
   const all = trunkCandidates(source, trunk, headSha)
   const shas = all.filter((sha) => gitOk(source, "merge-base", "--is-ancestor", headSha, sha))
   const tip = shas[shas.length - 1]
   const work = tmp("whl-bench-ref-")
-  const headCo = detachedCheckout(cloneAncestry(source, headSha, "pr", join(work, "head")), headSha) // the reviewers' world
+  const headCo = detachedCheckout(cloneAncestry(source, headSha, "pr", join(work, "head")), headSha)
   ensureDeps(headCo)
-  // the scan rides ONE shared clone: a checkout per commit, deps only when the lockfile moved
   const scan = join(work, "scan")
   git("", "clone", "-q", "--shared", "--no-checkout", source, scan)
   let seen: string | null = null
@@ -999,8 +882,6 @@ export function findRef(runDir: string, baseSha: string, headSha: string, opts: 
   const tryAt = (co: string, name: string, content: Buffer): Outcome => testWith(co, `test/review/${name}`, content)
   const kept: { cand: RefCandidate; content: Buffer }[] = []
   for (const c of clusters) {
-    // introduced before incomplete-fix (it passes on the pre-PR code: the
-    // cleaner key), then the verdict's own order
     const sorted = [...c.findings].sort((x, y) => Number(y.outcome === "introduced") - Number(x.outcome === "introduced") || order.get(x)! - order.get(y)!)
     for (const f of sorted) {
       const testPath = String(f.repro?.test_path ?? "")
@@ -1010,11 +891,10 @@ export function findRef(runDir: string, baseSha: string, headSha: string, opts: 
       if (!name || !testPath.includes("/")) continue
       const sources: [RefAttempt["origin"], Buffer][] = []
       const frozen = join(data, "repros", testPath)
-      if (existsSync(frozen)) sources.push(["frozen", readFileSync(frozen)]) // a run from before the teardown saved repros has none
+      if (existsSync(frozen)) sources.push(["frozen", readFileSync(frozen)])
       try {
         sources.push(["maintained", gitBytes(source, "show", `${trunk}:test/review/${name}`)])
       } catch {
-        /* the trunk never adopted this one */
       }
       for (const [origin, content] of sources) {
         const a: RefAttempt = { origin, head: tryAt(headCo, name, content), trunk: null, passAt: null }
@@ -1022,7 +902,7 @@ export function findRef(runDir: string, baseSha: string, headSha: string, opts: 
         if (a.head !== "fail" || !tip) continue
         visit(tip)
         a.trunk = tryAt(scan, name, content)
-        if (a.trunk !== "pass") continue // a key must be green on today's trunk: the living proof the defect is fixed and STAYS fixed
+        if (a.trunk !== "pass") continue
         for (let i = 0; i < shas.length; i++) {
           visit(shas[i])
           if (tryAt(scan, name, content) === "pass") {
@@ -1036,10 +916,9 @@ export function findRef(runDir: string, baseSha: string, headSha: string, opts: 
           break
         }
       }
-      if (cand.kept) break // ONE key test per cluster: the first that clears
+      if (cand.kept) break
     }
   }
-  // the EARLIEST trunk candidate where EVERY kept test passes
   let ref: number | null = null
   for (let i = kept.length ? Math.max(...kept.map((k) => k.cand.kept!.passAt!)) : shas.length; i < shas.length; i++) {
     visit(shas[i])
@@ -1051,7 +930,6 @@ export function findRef(runDir: string, baseSha: string, headSha: string, opts: 
   return { clusters, shas, ref, notDescendants: all.length - shas.length }
 }
 
-// ── output ──────────────────────────────────────────────────────────
 function table(head: string[], rows: string[][]): string {
   const w = head.map((h, i) => Math.max(h.length, ...rows.map((r) => (r[i] ?? "").length)))
   const line = (cells: string[]) => cells.map((c, i) => (c ?? "").padEnd(w[i])).join("  ").trimEnd()
@@ -1089,7 +967,6 @@ function formatScore(result: Result): string {
   ].join("\n")
 }
 
-// ── the CLI ─────────────────────────────────────────────────────────
 const VALUE_FLAGS = new Set(["--split", "--cases", "--model", "--out", "--lane", "--case", "--base", "--head", "--scratch"])
 function parseArgs(argv: string[]): { _: string[]; v: Record<string, string | true> } {
   const _: string[] = []
