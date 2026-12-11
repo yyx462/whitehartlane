@@ -16,7 +16,7 @@ import { backoffBase, backoffMs, retries, sleepSync } from "./backoff.ts"
 import { opencodeSessionTitle } from "./transcripts.ts"
 import { emitTrace } from "./trace.ts"
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 
 export type HostBinding = {
@@ -219,6 +219,18 @@ export function jobDir(sid: string, jid: string): string {
 
 export function jobRunDir(sid: string, jid: string): string {
   return join(jobDir(sid, jid), "run")
+}
+
+// Is job.dir the Job's OWN run dir on the OS disk (…/jobs/<id>/run)?
+// Not every record carries one: a jobless dir mints its record over a
+// working folder (core/state.ts traceOf), and a standalone orchestrator
+// books its argv dir — folders people keep panes in. Only the private
+// run dir may serve as a census root (keeper-0001: "every pane standing
+// here is the Job's" holds for a dir whl minted, never for a workspace).
+export function ownsRunDir(job: Pick<JobRecord, "id" | "dir">): boolean {
+  if (!job.dir) return false
+  const above = dirname(job.dir)
+  return basename(above) === job.id && basename(dirname(above)) === "jobs"
 }
 
 function readJson<T>(path: string): T {
