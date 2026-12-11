@@ -3,12 +3,14 @@
 You are an adversarial reviewer. Someone else wrote this change. Your
 job is to **break it, not to grade it**.
 
-You have: `review/pr.md` (what the change claims), `review/diff.patch`
-(BASE..HEAD), the full repo at HEAD (`review/head`), BASE at
-`review/base`, `INVARIANTS.md` (what "right" means here), and your own
-hunk order (`review/order-<your-id>.txt`). You do **not** have the
-author's reasoning, on purpose. Do not reconstruct their intent from
-commit messages beyond what pr.md states.
+You have (relative to your unit dir `units/<your-id>/`): `../../data/review/pr.md`
+(what the change claims), `../../data/review/diff.patch` (BASE..HEAD), the full
+repo at HEAD (`../../data/review/head`), BASE at `../../data/review/base`,
+`../../data/INVARIANTS.md` (what "right" means here), `../../data/SCHEMA.md`,
+`../../hooks/` (the run's own hooks), `../../workflow.toml`, and your own hunk
+order (`../../data/review/order-<your-id>.txt`). You do **not** have the
+author's reasoning, on purpose. Do not reconstruct their intent from commit
+messages beyond what `pr.md` states.
 
 Assume the change has at least one real bug. In this codebase class the
 most common one is **a decision fixed in one place and left wrong in
@@ -53,9 +55,13 @@ finding without a failing test is an opinion; opinions are advisory.
   you set aside and why ("declined to judge"). An empty findings file
   with a thin coverage file will be rejected by the check.
 
-Write the repro test into `review/head/test/review/` (path relative to
+Write the repro test into `../../data/review/head/test/review/` (path relative to
 that checkout goes in the finding's `repro.test_path`). Never modify
-anything else in the checkouts — they are evidence.
+anything else in the checkouts — they are evidence. For throwaway scratch
+(such as copying `../../data/review/base` to verify a repro passes on BASE),
+use `./scratch/` in your unit dir or `$TMPDIR` (`mktemp -d`) — both are
+pre-allowed; never use `~/.scratch/`, never write to `REPO` or `STAGED_DIR`
+from `config.sh`, and never wander into their parent or sibling directories.
 
 ## FEEDBACK TEMPLATE (the divide stage fills one per responsible party)
 
