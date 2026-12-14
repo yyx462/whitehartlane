@@ -8,7 +8,8 @@
 // parks running Jobs whose orchestrator died without a graceful stop in
 // the ask-first queue — orphaned, not aborted, never auto-resurrected;
 // pause SIGTERMs a live orchestrator, which drains to its boundary and
-// books paused (ADR 5); abort kills immediately (SIGKILL — sessions stay
+// books paused (ADR 5); abort kills immediately (SIGKILL — the driver
+// then closes the job's panes and confirms each one; sessions stay
 // booked for a later continue); continue rebirths a paused/aborted/
 // orphaned Job from its booked session pointers (the old relaunch,
 // absorbed — M3: no cap, a soft continued ×N counter); fork delivers a
@@ -31,6 +32,7 @@ import { refreshWait } from "../src/doors/refresh.ts"
 import { defaultRunner, jsonAt } from "../src/doors/runners.ts"
 import { forkLevy } from "../src/adapters/fork.ts"
 import { retirePanesVerified, retroClosure, teardownReviewLabs } from "../src/adapters/teardown.ts"
+import { CLOSE_WAIT_MS, closeThroughDriver, driverDoor } from "../src/driver/client.ts"
 import { regradeJob } from "../src/doors/resume.ts"
 import { allLevyPanes, levyPaneByPane, registerLevyPane } from "../src/adapters/levy-pane.ts"
 import { rebirthExitCode, rebirthRunner, runnerDoor, spawnRunner } from "../src/adapters/levy.ts"
@@ -45,7 +47,6 @@ import {
   findOrOpenSession,
   findSessionBySpur,
   homeRoot,
-  killPane,
   leaseExpired,
   listJobs,
   bookingStale,
@@ -188,6 +189,84 @@ function livePanesOf(job, live) {
   return live.filter((p) => labels.has(p.label))
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// abort — kill semantics (ADR 5): SIGKILL the orchestrator, then THE
+// DRIVER closes the job's panes and reports what the node said. The door
+// has no hands here (ADR 0019): it writes a request, waits, and the
+// record keeps alive every pane the node did not confirm gone.
+// Returns 0 (every pane confirmed gone), 1 (a pane survived or was not
+// confirmed), or 2 (refused — nothing booked).
+async function abortOne(job) {
+  if (job.state === "retired") {
+    console.error(`abort: ${job.id} is already retired`)
+    return 2
+  }
+  // THE CANONICAL ORACLE DECIDES (gate-r30 principles-201): the raw
+  // record.pid is the raced half — the double-continue residue leaves
+  // the lease's LOSER on the pid field while the winner still beats
+  // the job. The old `pidAlive(job.pid)` test read the dead half,
+  // fell to the declined branch, and booked an abort receipt BESIDE a
+  // live lease holder the oracle counts live — a blind write the
+  // holder's next save clobbers (the split brain the lease mutex
+  // exists to prevent). A live holder means the writer lives: refuse
+  // naming it (the rebirth door's own message), never book beside it.
+  const liveHolder = job.state === "running" && !bookingStale(job, Date.now()) ? liveLeaseHolder(job) : null
+  if (liveHolder && !pidAlive(job.pid)) {
+    console.error(`abort: ${job.id} is held by a live orchestrator (${liveHolder}) — kill or pause it first; one writer per job`)
+    return 2
+  }
+  let killed = null
+  if (job.state === "running" && pidAlive(job.pid)) {
+    try {
+      process.kill(job.pid, "SIGKILL")
+      killed = `killed pid ${job.pid}`
+    } catch (err) {
+      console.error(`abort: could not kill pid ${job.pid} (${err.message}) — declining on record`)
+    }
+    // the driver writes the record only when no program holds the job:
+    // let the kill land first (bounded — a pid that lingers is the
+    // driver's own refusal to book, never a hang)
+    for (let i = 0; i < 40 && pidAlive(job.pid); i++) await sleep(50)
+  }
+  // EVERY pane the job ever booked, not only the open ones: an abort that
+  // booked from intent left panes "dead" that the node still lists. The
+  // record says which are open, and only an open one is closed by id alone.
+  const report = await closeThroughDriver(
+    { sid: job.sid, jid: job.id },
+    job.panes.map((p) => ({ label: p.label, pane: p.pane, open: p.died === undefined })),
+    { door: driverDoor(resolve(dirname(fileURLToPath(import.meta.url)))), waitMs: Number(process.env.AGENTIC_OS_ABORT_WAIT_MS) || CLOSE_WAIT_MS },
+  )
+  const name = (p) => `${p.label}${p.pane ? ` (pane ${p.pane})` : ""}`
+  for (const o of report.result?.panes ?? []) {
+    if (o.state === "gone" && o.closed) console.log(`abort: pane ${o.label} closed — ${o.why} (seen by the driver)`)
+    else if (o.state === "gone" || o.state === "reused") console.log(`abort: pane ${o.label} is not on the node — ${o.why}`)
+    else console.error(`abort: pane ${o.label} ${o.state === "unknown" ? "NOT CONFIRMED" : "STILL ALIVE"} — ${o.why}${o.pane ? ` (pane ${o.pane})` : ""}`)
+  }
+  if (!report.result && report.survivors.length > 0) {
+    console.error(`abort: ${report.survivors.length} pane(s) NOT CONFIRMED — ${report.why}: ${report.survivors.map(name).join(", ")}`)
+  }
+  // process-level guarantee (2026-10-17 ghost-worker incident): herdr's
+  // registry can forget a pane while its agent process lives on in the
+  // job's run dir, still executing its brief (recreating containers,
+  // re-booking jobs). Anything holding this job's dir dies with the job.
+  try {
+    execFileSync("pkill", ["-9", "-f", job.dir], { timeout: 10_000 })
+  } catch {}
+  // #278 — abort owns its labs: the orchestrator never reaches its finish
+  // seat, so without this every abort leaks 2 registrations. The decline
+  // is terminal too — repros ride out first, as ever.
+  const labs = teardownReviewLabs(job.dir)
+  if (labs) {
+    console.log(`abort: labs dematerialized (#278) — ${labs.rodeOut} repro(s) rode out, ${labs.removed.join(", ")} removed${labs.pruned ? ", worktree metadata pruned" : ""}`)
+  }
+  // the driver may have booked deaths since this door read the record:
+  // the abort lands on what the disk holds now, never on a stale copy
+  abortJob(loadJob(job.sid, job.id) ?? job, killed ?? "declined by user", report.survivors.length, "levy")
+  console.log(`aborted ${job.id} (${killed ? "killed orchestrator; sessions kept — continue resumes" : "declined"}) — ${job.dir}`)
+  return report.survivors.length === 0 ? 0 : 1
+}
+
 async function main() {
   const cmd = process.argv[2]
   const jobs = listJobs()
@@ -222,6 +301,8 @@ async function main() {
                                        reviewctl --help)
   events | audit | sweep | promote     observation and care
   pause | continue | regrade | fork    the resume ladder
+  abort <job> | abort --all            kill now: the driver closes the job's
+                                       panes and confirms each one gone
   help [stages]                        this text / the stage cheat-sheet
 
   janitor: whl sweep also reaps orphaned zombie watchers (.log.watch
@@ -1764,93 +1845,32 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
   }
 
   if (cmd === "abort") {
-    const jid = process.argv[3]
-    const job = jobs.find((j) => j.id === jid)
-    if (!jid || !job) {
-      console.error(`abort: no such Job '${jid ?? ""}' — run: whitehartlane jobs`)
-      process.exitCode = 2
+    // `abort --all` runs the same law over every running Job. Each is
+    // re-read from disk — the list was built when the door opened, and
+    // another writer may have flipped a record since.
+    const all = process.argv[3] === "--all"
+    const targets = all ? jobs.filter((j) => j.state === "running") : jobs.filter((j) => j.id === process.argv[3])
+    if (targets.length === 0) {
+      if (all) console.log("abort --all: no running Job")
+      else console.error(`abort: no such Job '${process.argv[3] ?? ""}' — run: whitehartlane jobs`)
+      process.exitCode = all ? 0 : 2
       return
     }
-    if (job.state === "retired") {
-      console.error(`abort: ${job.id} is already retired`)
-      process.exitCode = 2
-      return
+    const parked = jobs.filter((j) => j.state === "paused" || j.state === "orphaned").length
+    let worst = 0
+    for (const listed of targets) {
+      worst = Math.max(worst, await abortOne(loadJob(listed.sid, listed.id) ?? listed))
     }
-    // THE CANONICAL ORACLE DECIDES (gate-r30 principles-201): the raw
-    // record.pid is the raced half — the double-continue residue leaves
-    // the lease's LOSER on the pid field while the winner still beats
-    // the job. The old `pidAlive(job.pid)` test read the dead half,
-    // fell to the declined branch, and booked an abort receipt BESIDE a
-    // live lease holder the oracle counts live — a blind write the
-    // holder's next save clobbers (the split brain the lease mutex
-    // exists to prevent). A live holder means the writer lives: refuse
-    // naming it (the rebirth door's own message), never book beside it.
-    const liveHolder = job.state === "running" && !bookingStale(job, Date.now()) ? liveLeaseHolder(job) : null
-    if (liveHolder && !pidAlive(job.pid)) {
-      console.error(`abort: ${job.id} is held by a live orchestrator (${liveHolder}) — kill or pause it first; one writer per job`)
-      process.exitCode = 2
-      return
+    if (all) {
+      console.log(
+        `abort --all: ${targets.length} running Job(s) handled${parked > 0 ? `; ${parked} parked Job(s) (paused or orphaned) left alone — abort those by id` : ""}`,
+      )
     }
-    if (job.state === "running" && pidAlive(job.pid)) {
-      // kill semantics (ADR 5): SIGKILL — the orchestrator cannot book,
-      // so the CLI books the abort and retires the panes itself.
-      // Unfinished units stay open; their booked sessions survive for a
-      // later continue. (SIGTERM is pause, not abort.)
-      try {
-        process.kill(job.pid, "SIGKILL")
-      } catch (err) {
-        console.error(`abort: could not kill pid ${job.pid} (${err.message}) — declining on record`)
-      }
-      const live = shepStatus()
-      // #119 — a retire that can fail, NAMED: the old swallow-catch ran
-      // `shep retire` in a try{}, booked the pane dead via killPane
-      // anyway, and a refused retire read as success while the real
-      // pane lived on as a zombie (eight survived overnight,
-      // 2026-10-14). The verified retire prunes and retries once; a
-      // pane that still refuses is printed LOUDLY — a booked death is
-      // never silent, and the record's killPane booking is the job
-      // record's own truth, not the fleet's.
-      const pending = job.panes.filter((p) => p.died === undefined).map((p) => p.label)
-      const { refused } = retirePanesVerified(pending, shepRun)
-      for (const r of refused) {
-        console.error(`abort: pane ${r.label} retire REFUSED (${r.why}) — it survives as a zombie; close by hand: shep retire ${r.label}`)
-      }
-      for (const pane of job.panes.filter((p) => p.died === undefined)) {
-        killPane(job, pane.label)
-      }
-      // process-level guarantee (2026-10-17 ghost-worker incident): herdr's
-      // registry can forget a pane while its agent process lives on in the
-      // job's run dir, still executing its brief (recreating containers,
-      // re-booking jobs). Anything holding this job's dir dies with the job.
-      try {
-        execFileSync("pkill", ["-9", "-f", job.dir], { timeout: 10_000 })
-      } catch {}
-      // #278 — abort owns its labs too: the killed orchestrator never
-      // reaches its finish seat, and merge.sh's trap never runs (no
-      // merge stage); without this, every CLI abort leaks 2
-      // registrations (the j-152880 receipt: killed, aborted, and the
-      // base/head labs still stood)
-      const labs = teardownReviewLabs(job.dir)
-      if (labs) {
-        console.log(`abort: labs dematerialized (#278) — ${labs.rodeOut} repro(s) rode out, ${labs.removed.join(", ")} removed${labs.pruned ? ", worktree metadata pruned" : ""}`)
-      }
-      abortJob(job, `killed pid ${job.pid}`, 0, "levy")
-      console.log(`aborted ${job.id} (killed orchestrator; sessions kept — continue resumes) — ${job.dir}`)
-      return
-    }
-    const live = shepStatus()
-    // the DECLINE is terminal too (#278): a parked job's labs die with
-    // the decision to not continue — repros ride out first, as ever
-    const labs = teardownReviewLabs(job.dir)
-    if (labs) {
-      console.log(`abort: labs dematerialized (#278, decline) — ${labs.rodeOut} repro(s) rode out, ${labs.removed.join(", ")} removed${labs.pruned ? ", worktree metadata pruned" : ""}`)
-    }
-    abortJob(job, "declined by user", livePanesOf(job, live).length, "levy")
-    console.log(`aborted ${job.id} (declined) — ${job.dir}`)
+    process.exitCode = worst
     return
   }
 
-  console.error("usage: whitehartlane run <folder> | jobs | events [sid] | audit | sweep | pause <jid> [--wait 2m] | abort <jid> | continue <jid> | fork <jid> | register --from <tool>:<sid> | plugin install|uninstall|status | promote <jid>")
+  console.error("usage: whitehartlane run <folder> | jobs | events [sid] | audit | sweep | pause <jid> [--wait 2m] | abort <jid> | abort --all | continue <jid> | fork <jid> | register --from <tool>:<sid> | plugin install|uninstall|status | promote <jid>")
   process.exitCode = 2
 }
 
