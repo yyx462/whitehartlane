@@ -229,19 +229,22 @@ async function abortOne(job) {
     // driver's own refusal to book, never a hang)
     for (let i = 0; i < 40 && pidAlive(job.pid); i++) await sleep(50)
   }
-  const pending = job.panes.filter((p) => p.died === undefined)
+  // EVERY pane the job ever booked, not only the open ones: an abort that
+  // booked from intent left panes "dead" that the node still lists. The
+  // record says which are open, and only an open one is closed by id alone.
   const report = await closeThroughDriver(
     { sid: job.sid, jid: job.id },
-    pending.map((p) => ({ label: p.label, pane: p.pane })),
+    job.panes.map((p) => ({ label: p.label, pane: p.pane, open: p.died === undefined })),
     { door: driverDoor(resolve(dirname(fileURLToPath(import.meta.url)))), waitMs: Number(process.env.AGENTIC_OS_ABORT_WAIT_MS) || CLOSE_WAIT_MS },
   )
   const name = (p) => `${p.label}${p.pane ? ` (pane ${p.pane})` : ""}`
   for (const o of report.result?.panes ?? []) {
-    if (o.state === "gone" || o.state === "reused") console.log(`abort: pane ${o.label} closed — ${o.why} (seen by the driver)`)
+    if (o.state === "gone" && o.closed) console.log(`abort: pane ${o.label} closed — ${o.why} (seen by the driver)`)
+    else if (o.state === "gone" || o.state === "reused") console.log(`abort: pane ${o.label} is not on the node — ${o.why}`)
     else console.error(`abort: pane ${o.label} ${o.state === "unknown" ? "NOT CONFIRMED" : "STILL ALIVE"} — ${o.why}${o.pane ? ` (pane ${o.pane})` : ""}`)
   }
-  if (!report.result && pending.length > 0) {
-    console.error(`abort: ${pending.length} pane(s) NOT CONFIRMED — ${report.why}: ${pending.map(name).join(", ")}`)
+  if (!report.result && report.survivors.length > 0) {
+    console.error(`abort: ${report.survivors.length} pane(s) NOT CONFIRMED — ${report.why}: ${report.survivors.map(name).join(", ")}`)
   }
   // process-level guarantee (2026-10-17 ghost-worker incident): herdr's
   // registry can forget a pane while its agent process lives on in the

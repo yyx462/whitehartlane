@@ -149,13 +149,13 @@ test("SIGTERM lets go of the home; a deleted home stops the driver by itself", a
 
 test("with the driver off, nothing is started, nothing is asked, nothing is confirmed", async () => {
   NODE.set([], [])
-  const report = await closeThroughDriver({ sid: "s-x", jid: "j-x" }, [{ label: "w-a", pane: "wK:p1" }], {
+  const report = await closeThroughDriver({ sid: "s-x", jid: "j-x" }, [{ label: "w-a", pane: "wK:p1", open: true }], {
     door: driverDoor(join(ROOT, "bin")),
     env: { ...ENV(), AGENTIC_OS_DRIVER: "0" },
   })
   assert.equal(report.result, null)
   assert.match(report.why, /driver is off/)
-  assert.deepEqual(report.survivors, [{ label: "w-a", pane: "wK:p1" }])
+  assert.deepEqual(report.survivors, [{ label: "w-a", pane: "wK:p1", open: true }])
   assert.equal(liveDriver(), null)
   assert.deepEqual(NODE.callsMade(), [], "the node was never dialled")
 })

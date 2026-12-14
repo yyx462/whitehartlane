@@ -24,8 +24,6 @@ export function driverDoor(root: string): string {
   return process.env.AGENTIC_OS_DRIVER_DOOR ?? join(root, "driver")
 }
 
-const confirmedGone = (o: { state: string }) => o.state === "gone" || o.state === "reused"
-
 export async function closeThroughDriver(
   job: { sid: string; jid: string },
   panes: ClosePane[],
@@ -38,7 +36,10 @@ export async function closeThroughDriver(
   },
 ): Promise<CloseReport> {
   const { door, waitMs = CLOSE_WAIT_MS, env = process.env, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now } = opts
-  const unanswered = (why: string): CloseReport => ({ result: null, why, survivors: panes })
+  // with no word from the node, an OPEN pane is never assumed gone; a
+  // pane the record already booked dead stays as it was
+  const stillOpen = panes.filter((p) => p.open)
+  const unanswered = (why: string): CloseReport => ({ result: null, why, survivors: stillOpen })
   if (panes.length === 0) return { result: null, why: "nothing to close", survivors: [] }
   if (env.AGENTIC_OS_DRIVER === "0") return unanswered("the driver is off (AGENTIC_OS_DRIVER=0)")
 
@@ -52,11 +53,12 @@ export async function closeThroughDriver(
   for (;;) {
     const result = readNodeWorkResult(work.id)
     if (result) {
-      if (result.error) return { result, why: `the driver could not attempt it: ${result.error}`, survivors: panes }
-      // a pane with no word from the node counts as a survivor, never as gone
+      if (result.error) return { result, why: `the driver could not attempt it: ${result.error}`, survivors: stillOpen }
+      // what the record keeps alive: a pane the node still lists, and an
+      // open pane the node could not confirm
       const survivors = panes.flatMap((p) => {
-        const o = result.panes.find((x) => x.label === p.label)
-        return o && confirmedGone(o) ? [] : [{ label: p.label, pane: o?.pane ?? p.pane }]
+        const state = result.panes.find((x) => x.label === p.label)?.state ?? "unknown"
+        return state === "alive" || (state === "unknown" && p.open) ? [p] : []
       })
       return { result, why: "the driver answered", survivors }
     }

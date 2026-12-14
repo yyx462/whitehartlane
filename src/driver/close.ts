@@ -18,14 +18,19 @@ export type NodeView = {
 // or an answer that needs no close at all.
 export type CloseTarget = { close: string } | { state: "gone" | "reused" | "unknown"; why: string }
 
-// The NAME is the identity — a pane id can be recycled. The booked id is
-// the fallback for a pane whose agent left, and a booked id that now
-// hosts ANOTHER agent is a stranger's pane: spared.
+// The NAME is the identity — a pane id can be recycled. For a pane the
+// record counts open, the booked id is the fallback for one whose agent
+// left, and a booked id that now hosts ANOTHER agent is a stranger's
+// pane: spared.
 export function targetFor(pane: ClosePane, view: NodeView): CloseTarget {
   if (!view.agents) return { state: "unknown", why: "the node did not answer agent list" }
   const mine = view.agents.find((a) => a.name === pane.label)
   if (mine) return { close: mine.pane }
-  if (!pane.pane) return { state: "gone", why: "no agent of that name on the node" }
+  // No agent of that name. A pane the record still counts open may be
+  // ours with its agent gone — a bare shell — and is matched by its
+  // booked id. One the record already booked dead is matched by NAME
+  // only: its id may belong to someone else now.
+  if (!pane.open || !pane.pane) return { state: "gone", why: "no agent of that name on the node" }
   if (!view.panes) return { state: "unknown", why: "the node did not answer pane list" }
   if (!view.panes.includes(pane.pane)) return { state: "gone", why: `pane ${pane.pane} is not on the node` }
   const stranger = view.agents.find((a) => a.pane === pane.pane)

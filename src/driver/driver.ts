@@ -25,7 +25,7 @@ import {
   type PaneOutcome,
 } from "../adapters/node-work.ts"
 import { DRIVER_HEARTBEAT_MS, claimDriver, releaseDriver, renewDriver } from "../adapters/driver-lease.ts"
-import { killPane, loadJob, pidAlive } from "../adapters/store.ts"
+import { killPane, loadJob, pidAlive, revivePane } from "../adapters/store.ts"
 import { homeRoot } from "../core/home.ts"
 import { jsonAt } from "../doors/runners.ts"
 import { judgeAfter, targetFor, type NodeView } from "./close.ts"
@@ -92,23 +92,30 @@ function observe(run: NodeRunner, node: NodeRegistration): NodeView {
 
 // -- one request --------------------------------------------------------------
 
-// The driver books a death it OBSERVED — and only on a job no live
-// program is writing (one writer per job; the lease's own law).
+// The driver books what it OBSERVED — a death only, and a pane back
+// alive when the record had it dead — and only on a job no live program
+// is writing (one writer per job; the lease's own law).
 function book(work: NodeWork, panes: PaneOutcome[]): string {
   const job = loadJob(work.job.sid, work.job.jid)
   if (!job) return `nothing booked — no job record ${work.job.sid}/${work.job.jid}`
   if (job.pid !== undefined && pidAlive(job.pid)) {
     return `nothing booked — orchestrator pid ${job.pid} is alive (one writer per job)`
   }
-  let booked = 0
+  let deaths = 0
+  let revived = 0
   for (const o of panes) {
-    if (o.state !== "gone" && o.state !== "reused") continue
     const known = job.panes.find((p) => p.label === o.label)
     if (!known) continue // a pane the record never booked: nothing to mark
-    if (known.died === undefined) booked += 1
-    killPane(job, o.label, "driver", o.why)
+    if ((o.state === "gone" || o.state === "reused") && known.died === undefined) {
+      deaths += 1
+      killPane(job, o.label, "driver", o.why)
+    } else if (o.state === "alive" && known.died !== undefined) {
+      // the record called it dead and the node still lists it: the node wins
+      revived += 1
+      revivePane(job, o.label, "driver", o.why)
+    }
   }
-  return `booked ${booked} death(s) on ${job.id}`
+  return `booked ${deaths} death(s) and ${revived} back alive on ${job.id}`
 }
 
 export function handleClose(work: NodeWork, ctx: { pid: number; node: NodeRegistration; run: NodeRunner; at: Date }): NodeWorkResult {
@@ -124,7 +131,7 @@ export function handleClose(work: NodeWork, ctx: { pid: number; node: NodeRegist
   const panes: PaneOutcome[] = plan.map(({ pane, target }) => {
     if (!("close" in target)) return { label: pane.label, pane: pane.pane, ...target }
     const ids = [...new Set([target.close, pane.pane].filter((id): id is string => Boolean(id)))]
-    return { label: pane.label, pane: target.close, ...judgeAfter(pane.label, ids, after) }
+    return { label: pane.label, pane: target.close, closed: true, ...judgeAfter(pane.label, ids, after) }
   })
   return { id: work.id, at: at.toISOString(), driver: { pid }, panes, booking: book(work, panes) }
 }

@@ -50,6 +50,12 @@ could not be asked answers **unknown** — never a death.
   leaves a driver behind.
 - A name is the identity, not a pane id: an id that now hosts another
   agent is a stranger's pane and is spared.
+- `abort` asks about **every pane the job ever booked**, not only the
+  open ones. Aborts that booked from intent left panes `died` that the
+  node still lists (measured 2026-12-14: three review jobs, nine panes,
+  receipt `panesRemaining: 0`). A pane the record calls dead is matched
+  by name only — its id may belong to someone else now — and one the
+  node still lists after the close is booked back alive (`pane.alive`).
 - Not in this PR, each its own: the engines' other node operations
   (spawn, prompt, read, keys, layout) still ride the Rail and the pane
   registry; `sweep` and `audit` still read the registry; the Rail

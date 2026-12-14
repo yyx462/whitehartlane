@@ -14,7 +14,10 @@ import { writeFileAtomic } from "../core/atomic-file.ts"
 import { homeRoot } from "../core/home.ts"
 import { shortId } from "./store.ts"
 
-export type ClosePane = { label: string; pane?: string }
+// `open` = the record still counts this pane alive. Only such a pane may
+// be closed by its booked id alone; one the record booked dead is matched
+// by name only (its id may have been given to someone else since).
+export type ClosePane = { label: string; pane?: string; open?: boolean }
 
 export type NodeWork = {
   id: string
@@ -32,7 +35,7 @@ export type NodeWork = {
 //   alive   = the node still lists it after the close
 //   unknown = the node could not be asked. NOT a death.
 export type PaneState = "gone" | "reused" | "alive" | "unknown"
-export type PaneOutcome = { label: string; pane?: string; state: PaneState; why: string }
+export type PaneOutcome = { label: string; pane?: string; state: PaneState; why: string; closed?: boolean }
 
 export type NodeWorkResult = {
   id: string

@@ -12,7 +12,7 @@ import type { NodeRunner } from "../../src/driver/driver.ts"
 
 const HOME = mkdtempSync(join(tmpdir(), "whl-driver-"))
 process.env.AGENTIC_OS_HOME = HOME
-const { attachPane, createJob, loadJob, openSession, readEvents } = await import("../../src/adapters/store.ts")
+const { attachPane, createJob, killPane, loadJob, openSession, readEvents } = await import("../../src/adapters/store.ts")
 const { enqueueNodeWork, pendingNodeWork, readNodeWorkResult } = await import("../../src/adapters/node-work.ts")
 const { claimDriver, driverLeasePath, releaseDriver } = await import("../../src/adapters/driver-lease.ts")
 const { createDriver } = await import("../../src/driver/driver.ts")
@@ -64,7 +64,12 @@ function jobWith(panes: { label: string; pane?: string }[], pid?: number): JobRe
 }
 
 const ask = (job: JobRecord) =>
-  enqueueNodeWork({ op: "close", by: "test", job: { sid: job.sid, jid: job.id }, panes: job.panes.map((p) => ({ label: p.label, pane: p.pane })) })
+  enqueueNodeWork({
+    op: "close",
+    by: "test",
+    job: { sid: job.sid, jid: job.id },
+    panes: job.panes.map((p) => ({ label: p.label, pane: p.pane, open: p.died === undefined })),
+  })
 
 const dead = () => spawnSync(process.execPath, ["-e", "process.exit(0)"]).pid!
 const goneEvent = (job: JobRecord) => readEvents(job.sid).find((e) => e.kind === "pane.died")
@@ -79,8 +84,8 @@ test("a request written while no driver was alive is closed and booked at the fi
   assert.deepEqual(driver.tick(), { handled: 1 })
 
   const result = readNodeWorkResult(work.id)!
-  assert.deepEqual(result.panes, [{ label: "w-a", pane: "wK:p1", state: "gone", why: "the node no longer lists it" }])
-  assert.equal(result.booking, `booked 1 death(s) on ${job.id}`)
+  assert.deepEqual(result.panes, [{ label: "w-a", pane: "wK:p1", state: "gone", why: "the node no longer lists it", closed: true }])
+  assert.equal(result.booking, `booked 1 death(s) and 0 back alive on ${job.id}`)
   assert.deepEqual(pendingNodeWork(), [], "the request is settled")
   // the record says what the node said, and the trace says who saw it
   const after = loadJob(job.sid, job.id)!
@@ -112,7 +117,7 @@ test("a pane the node will not close stays alive, is named alive, and is never b
     [["w-a", "gone"], ["w-b", "alive"]],
   )
   assert.match(result.panes[1]!.why, /still/)
-  assert.equal(result.booking, `booked 1 death(s) on ${job.id}`)
+  assert.equal(result.booking, `booked 1 death(s) and 0 back alive on ${job.id}`)
   const after = loadJob(job.sid, job.id)!
   assert.ok(after.panes.find((p) => p.label === "w-a")!.died)
   assert.equal(after.panes.find((p) => p.label === "w-b")!.died, undefined, "a live pane is never booked dead")
@@ -127,7 +132,7 @@ test("a node that cannot be asked answers UNKNOWN and books nothing — never a 
 
   const result = readNodeWorkResult(work.id)!
   assert.deepEqual(result.panes, [{ label: "w-a", pane: "wK:p1", state: "unknown", why: "the node did not answer agent list" }])
-  assert.equal(result.booking, `booked 0 death(s) on ${job.id}`)
+  assert.equal(result.booking, `booked 0 death(s) and 0 back alive on ${job.id}`)
   assert.equal(loadJob(job.sid, job.id)!.panes[0]!.died, undefined)
   assert.ok(!node.calls.some((c) => c[2] === "close"), "nothing was closed on a node that did not answer")
 })
@@ -172,9 +177,47 @@ test("a pane with no booked id (the old spawn path) is found by name through the
   const { driver } = driverWith(node.run)
   driver.tick()
 
-  assert.deepEqual(readNodeWorkResult(work.id)!.panes, [{ label: "w-a", pane: "wK:p7", state: "gone", why: "the node no longer lists it" }])
+  assert.deepEqual(readNodeWorkResult(work.id)!.panes, [{ label: "w-a", pane: "wK:p7", state: "gone", why: "the node no longer lists it", closed: true }])
   assert.deepEqual(node.calls[2], ["herdr", "pane", "close", "wK:p7"])
   assert.ok(loadJob(job.sid, job.id)!.panes[0]!.died)
+})
+
+test("THE OLD LIE: panes an abort booked dead that the node still lists are closed by name; one that survives is booked back alive", () => {
+  const job = jobWith(
+    [
+      { label: "w-a", pane: "wK:p1" },
+      { label: "w-b", pane: "wK:p2" },
+    ],
+    dead(),
+  )
+  // what the old abort left: every pane booked dead, "0 remaining"
+  killPane(job, "w-a")
+  killPane(job, "w-b")
+  const work = ask(job)
+  assert.deepEqual(work.panes.map((p) => p.open), [false, false], "the record says neither is open")
+  const node = fakeNode(
+    { agents: [{ name: "w-a", pane: "wK:p1" }, { name: "w-b", pane: "wK:p2" }], panes: ["wK:p1", "wK:p2"] },
+    { stubborn: ["wK:p2"] },
+  )
+  const { driver } = driverWith(node.run)
+  driver.tick()
+
+  const result = readNodeWorkResult(work.id)!
+  assert.deepEqual(
+    result.panes.map((p) => [p.label, p.state, p.closed]),
+    [
+      ["w-a", "gone", true],
+      ["w-b", "alive", true],
+    ],
+  )
+  assert.equal(result.booking, `booked 0 death(s) and 1 back alive on ${job.id}`)
+  const after = loadJob(job.sid, job.id)!
+  assert.ok(after.panes.find((p) => p.label === "w-a")!.died, "closed: it stays dead")
+  assert.equal(after.panes.find((p) => p.label === "w-b")!.died, undefined, "still listed: the record takes it back")
+  assert.deepEqual(
+    readEvents(job.sid).filter((e) => e.kind === "pane.alive").map((e) => [e.actor, e.label]),
+    [["driver", "w-b"]],
+  )
 })
 
 test("a request that throws gets an answer naming the error — once, never a spin", () => {

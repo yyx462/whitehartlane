@@ -121,6 +121,88 @@ function orphan(): number {
   return Number(out.stdout.trim())
 }
 
+// what the OLD abort left on disk when a registry retire was refused:
+// every pane booked dead and "0 remaining", while the node still lists them
+function bookAllDead(job: JobRecord): void {
+  const rec = record(job)
+  const at = new Date().toISOString()
+  saveJob({
+    ...rec,
+    state: "aborted",
+    finished: at,
+    abort: { reason: `killed pid ${rec.pid ?? 0}`, panesRemaining: 0, finished: at },
+    panes: rec.panes.map((p) => ({ ...p, died: at })),
+  })
+}
+
+test("THE OLD LIE: a job the old abort booked fully dead, while the node still lists its panes", () => {
+  const job = jobWith(
+    [
+      { label: "w-a", pane: "wK:p1" },
+      { label: "w-b", pane: "wK:p2" },
+    ],
+    dead(),
+  )
+  bookAllDead(job)
+  NODE.set(
+    [
+      { name: "w-a", pane_id: "wK:p1" },
+      { name: "w-b", pane_id: "wK:p2" },
+    ],
+    ["wK:p1", "wK:p2"],
+  )
+
+  const r = abort([job.id])
+
+  assert.equal(r.status, 0, `stdout=${r.stdout}\nstderr=${r.stderr}`)
+  const closed = r.stdout.match(/abort: pane w-[ab] closed — the node no longer lists it \(seen by the driver\)/g) ?? []
+  assert.equal(closed.length, 2, "both panes were really on the node, and both were closed")
+  assert.equal(record(job).abort?.panesRemaining, 0)
+  assert.ok(NODE.callsMade().includes("pane close wK:p1") && NODE.callsMade().includes("pane close wK:p2"))
+})
+
+test("the old lie, and the node will not let go of one: it is named STILL ALIVE and the record takes it back", () => {
+  const job = jobWith(
+    [
+      { label: "w-a", pane: "wK:p1" },
+      { label: "w-b", pane: "wK:p2" },
+    ],
+    dead(),
+  )
+  bookAllDead(job)
+  NODE.set(
+    [
+      { name: "w-a", pane_id: "wK:p1" },
+      { name: "w-b", pane_id: "wK:p2" },
+    ],
+    ["wK:p1", "wK:p2"],
+    ["wK:p2"],
+  )
+
+  const r = abort([job.id])
+
+  assert.equal(r.status, 1, `stdout=${r.stdout}\nstderr=${r.stderr}`)
+  assert.match(r.stderr, /abort: pane w-b STILL ALIVE — .*\(pane wK:p2\)/)
+  assert.equal(died(job, "w-b"), undefined, "the node lists it: the record no longer calls it dead")
+  assert.ok(died(job, "w-a"))
+  assert.equal(record(job).abort?.panesRemaining, 1)
+  const alive = readEvents(job.sid).find((e) => e.kind === "pane.alive")
+  assert.deepEqual([alive?.actor, alive?.label], ["driver", "w-b"])
+})
+
+test("a pane the record booked dead and the node does not list is confirmed gone by name — no id is trusted", () => {
+  const job = jobWith([{ label: "w-a", pane: "wK:p1" }], dead())
+  bookAllDead(job)
+  // the old pane id now belongs to someone else's bare pane
+  NODE.set([], ["wK:p1"])
+
+  const r = abort([job.id])
+
+  assert.equal(r.status, 0, `stdout=${r.stdout}\nstderr=${r.stderr}`)
+  assert.match(r.stdout, /abort: pane w-a is not on the node — no agent of that name on the node/)
+  assert.ok(!NODE.callsMade().some((c) => c.startsWith("pane close")), "a dead booking never closes a bare pane by id")
+})
+
 test("a live orchestrator is killed first, then its panes are closed and confirmed — exit 0", () => {
   const pid = orphan()
   try {

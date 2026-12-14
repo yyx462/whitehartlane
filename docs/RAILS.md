@@ -69,7 +69,7 @@ A Job started this way can finish with no person in the loop. A dead orchestrato
   session (ADR 0013 — the task-dir `checkpoints.jsonl` store is
   retired). Event kinds:
   `route, admit, reject, job.born, job.orphaned, job.relaunched,
-  pane.born, pane.died, reprompt, backpressure, unit.finished,
+  pane.born, pane.died, pane.alive, reprompt, backpressure, unit.finished,
   job.retired, job.aborted, wake.consumed, fatal`.
 - **Booked birth (JEV).** `src/policy.ts` admits — deterministic checks
   (slots, retry cap, one Job; a fork's seed must resolve); every pane
