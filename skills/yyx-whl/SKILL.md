@@ -159,7 +159,8 @@ Runs; the events trace pane shows every booked fact.
   row means the pane stopped talking — the work may have finished and
   pushed before the stall killed the report (2026-10-27 j-dea2bd
   salvage). Before mourning or re-levying, check the panes' actual
-  artifacts: `shep status` for the fleet, the booked worktree's
+  artifacts: `whl audit` for the fleet (the node's own list, through
+  the driver), the booked worktree's
   branch and churn, the captures dir. Never re-do work a worktree can
   prove done.
 - **No deliverable, no done.** Every commission ends with ONE

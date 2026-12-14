@@ -96,6 +96,7 @@ function observe(run: NodeRunner, node: NodeRegistration): NodeView {
 // alive when the record had it dead — and only on a job no live program
 // is writing (one writer per job; the lease's own law).
 function book(work: NodeWork, panes: PaneOutcome[]): string {
+  if (!work.job) return "nothing booked — the request names no Job"
   const job = loadJob(work.job.sid, work.job.jid)
   if (!job) return `nothing booked — no job record ${work.job.sid}/${work.job.jid}`
   if (job.pid !== undefined && pidAlive(job.pid)) {
@@ -133,7 +134,20 @@ export function handleClose(work: NodeWork, ctx: { pid: number; node: NodeRegist
     const ids = [...new Set([target.close, pane.pane].filter((id): id is string => Boolean(id)))]
     return { label: pane.label, pane: target.close, closed: true, ...judgeAfter(pane.label, ids, after) }
   })
-  return { id: work.id, at: at.toISOString(), driver: { pid }, panes, booking: book(work, panes) }
+  return { id: work.id, at: at.toISOString(), driver: { pid }, panes, booking: book(work, panes), node: before }
+}
+
+// A look: the node is asked, and nothing is done to it. The answer is the
+// node's own list — or nulls where it did not answer.
+export function handleLook(work: NodeWork, ctx: { pid: number; node: NodeRegistration; run: NodeRunner; at: Date }): NodeWorkResult {
+  return {
+    id: work.id,
+    at: ctx.at.toISOString(),
+    driver: { pid: ctx.pid },
+    panes: [],
+    booking: "nothing booked — the node was only asked",
+    node: observe(ctx.run, ctx.node),
+  }
 }
 
 // -- the loop -----------------------------------------------------------------
@@ -168,9 +182,12 @@ export function createDriver(deps: DriverDeps = {}) {
     let handled = 0
     for (const work of pendingNodeWork()) {
       try {
-        const result = handleClose(work, { pid, node, run, at })
+        const ctx = { pid, node, run, at }
+        if (work.op !== "close" && work.op !== "look") throw new Error(`unknown op "${String(work.op)}"`)
+        const result = work.op === "look" ? handleLook(work, ctx) : handleClose(work, ctx)
         settleNodeWork(work.id, result)
-        log(`request ${work.id} (${work.op}, ${work.panes.length} pane(s)) — ${result.panes.map((p) => `${p.label} ${p.state}`).join(", ") || "nothing to do"}; ${result.booking}`)
+        const said = result.panes.length > 0 ? result.panes.map((p) => `${p.label} ${p.state}`).join(", ") : "nothing to do"
+        log(`request ${work.id} (${work.op}, ${work.panes.length} pane(s)) — ${said}; ${result.booking}`)
       } catch (err) {
         // a request that throws every tick must not spin forever: it gets
         // an answer that names the error

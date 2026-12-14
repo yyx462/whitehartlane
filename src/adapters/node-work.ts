@@ -21,12 +21,21 @@ export type ClosePane = { label: string; pane?: string; open?: boolean }
 
 export type NodeWork = {
   id: string
-  op: "close"
+  // close = act on the listed panes; look = only ask the node what is there
+  op: "close" | "look"
   at: string
   // who asked — the log and the result name the caller
   by: string
-  job: { sid: string; jid: string }
+  // the Job whose record receives what the node said; absent for a look,
+  // and for a pane no Job claims
+  job?: { sid: string; jid: string }
   panes: ClosePane[]
+}
+
+// what the node said when it was asked. null = it could not be asked.
+export type NodeSnapshot = {
+  agents: { name: string; pane: string }[] | null
+  panes: string[] | null
 }
 
 // what the node said about one pane. Four answers, and no default:
@@ -44,6 +53,8 @@ export type NodeWorkResult = {
   panes: PaneOutcome[]
   // one sentence on what was written to the job record, or why nothing was
   booking: string
+  // the node's own list — set by a look, and by any request that asked
+  node?: NodeSnapshot
   // set when the driver could not attempt the request at all
   error?: string
 }

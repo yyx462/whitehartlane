@@ -48,6 +48,10 @@ could not be asked answers **unknown** — never a death.
   `<home>/driver.log`.
 - `AGENTIC_OS_DRIVER=0` opts out. The test lane sets it, so no test
   leaves a driver behind.
+- `audit`, `sweep` and `doctor` ask the node through the driver (a
+  `look`), so the door reads no registry at all. A registry can list
+  panes the node no longer has: on 2026-12-14 all 55 of its rows were
+  ghosts, and its header lines read as 106 panes more.
 - A name is the identity, not a pane id: an id that now hosts another
   agent is a stranger's pane and is spared.
 - `abort` asks about **every pane the job ever booked**, not only the
@@ -56,8 +60,8 @@ could not be asked answers **unknown** — never a death.
   receipt `panesRemaining: 0`). A pane the record calls dead is matched
   by name only — its id may belong to someone else now — and one the
   node still lists after the close is booked back alive (`pane.alive`).
-- Not in this PR, each its own: the engines' other node operations
-  (spawn, prompt, read, keys, layout) still ride the Rail and the pane
-  registry; `sweep` and `audit` still read the registry; the Rail
-  still holds the store's bookkeeping, the window layout and the
-  permission judge.
+- Not in this PR, each its own: the Rail's own pane work (record,
+  spawn, retire, prune, verify, wake queue), the rebirth retire in
+  `levy.ts` and the front-door spawn argv still use the pane registry;
+  the Rail still holds the store's bookkeeping, the window layout and
+  the permission judge.

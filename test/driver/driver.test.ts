@@ -220,6 +220,39 @@ test("THE OLD LIE: panes an abort booked dead that the node still lists are clos
   )
 })
 
+test("a look only asks the node: nothing is closed, nothing is booked, the answer is the node's own list", () => {
+  const work = enqueueNodeWork({ op: "look", by: "audit", panes: [] })
+  const node = fakeNode({ agents: [{ name: "w-a", pane: "wK:p1" }], panes: ["wK:p1", "wK:p2"] })
+  const { driver, lines } = driverWith(node.run)
+  assert.deepEqual(driver.tick(), { handled: 1 })
+
+  const result = readNodeWorkResult(work.id)!
+  assert.deepEqual(result.node, { agents: [{ name: "w-a", pane: "wK:p1" }], panes: ["wK:p1", "wK:p2"] })
+  assert.deepEqual(result.panes, [])
+  assert.equal(result.booking, "nothing booked — the node was only asked")
+  assert.deepEqual(node.calls.map((c) => c.slice(1).join(" ")), ["agent list", "pane list"], "asked once each, nothing else")
+  assert.match(lines[0]!, new RegExp(`request ${work.id} \\(look, 0 pane\\(s\\)\\) — nothing to do; nothing booked — the node was only asked`))
+})
+
+test("a look at a node that cannot be asked answers nulls — never an empty list", () => {
+  const work = enqueueNodeWork({ op: "look", by: "audit", panes: [] })
+  const node = fakeNode({ agents: [{ name: "w-a", pane: "wK:p1" }], panes: ["wK:p1"] }, { refuse: ["agent list"] })
+  const { driver } = driverWith(node.run)
+  driver.tick()
+
+  const view = readNodeWorkResult(work.id)!.node!
+  assert.equal(view.agents, null, "null — a reader cannot mistake 'not asked' for 'nothing alive'")
+  assert.deepEqual(view.panes, ["wK:p1"])
+})
+
+test("an op the driver does not know gets an answer naming it — once", () => {
+  const work = enqueueNodeWork({ op: "fly", by: "someone", panes: [] } as never)
+  const { driver } = driverWith(fakeNode({ agents: [], panes: [] }).run)
+  assert.deepEqual(driver.tick(), { handled: 1 })
+  assert.match(readNodeWorkResult(work.id)!.error ?? "", /unknown op "fly"/)
+  assert.deepEqual(driver.tick(), { handled: 0 })
+})
+
 test("a request that throws gets an answer naming the error — once, never a spin", () => {
   const job = jobWith([{ label: "w-a", pane: "wK:p1" }])
   const work = ask(job)

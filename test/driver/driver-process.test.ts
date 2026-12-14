@@ -19,7 +19,7 @@ const DOOR = join(ROOT, "bin", "driver")
 const { attachPane, createJob, loadJob, openSession, pidAlive, readEvents } = await import("../../src/adapters/store.ts")
 const { enqueueNodeWork, nodeWorkRoot, readNodeWorkResult } = await import("../../src/adapters/node-work.ts")
 const { driverLeasePath, ensureDriver, liveDriver, readDriverLease } = await import("../../src/adapters/driver-lease.ts")
-const { closeThroughDriver, driverDoor } = await import("../../src/driver/client.ts")
+const { closeThroughDriver, driverDoor, lookThroughDriver } = await import("../../src/driver/client.ts")
 
 const NODE = installFakeNode("whl-driver-bin-")
 
@@ -158,6 +158,15 @@ test("with the driver off, nothing is started, nothing is asked, nothing is conf
   assert.deepEqual(report.survivors, [{ label: "w-a", pane: "wK:p1", open: true }])
   assert.equal(liveDriver(), null)
   assert.deepEqual(NODE.callsMade(), [], "the node was never dialled")
+})
+
+test("a look through the real driver returns the node's own list and touches nothing", async () => {
+  NODE.set([{ name: "w-a", pane_id: "wK:p1" }], ["wK:p1", "wK:p2"])
+
+  const look = await lookThroughDriver({ door: driverDoor(join(ROOT, "bin")), env: ENV() })
+
+  assert.deepEqual(look.node, { agents: [{ name: "w-a", pane: "wK:p1" }], panes: ["wK:p1", "wK:p2"] })
+  assert.deepEqual(NODE.callsMade(), ["agent list", "pane list"])
 })
 
 test("a request nobody has answered yet is still in the queue — it is not lost, it waits", async () => {
