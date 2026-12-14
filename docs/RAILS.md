@@ -85,9 +85,9 @@ A Job started this way can finish with no person in the loop. A dead orchestrato
   the node's only hands: every node command is read from its
   registration (`src/driver/node-config.ts`), and a pane is booked
   dead only when the node stopped listing it. The door asks through the
-  store (`<home>/node-work/`) and never dials a node itself. Today
-  only `abort` goes through it; the engines' own pane work still rides
-  the Rail.
+  store (`<home>/node-work/`) and never dials a node itself: `abort`
+  closes panes through it, and `audit`, `sweep` and `doctor` ask it
+  what is alive. The engines' own pane work still rides the Rail.
 - **Permission decisions (JEV's other half).** A blocked pane is a
   question; `src/permission.ts` answers it — typed, not an agent:
   allow (inside the member's roots), deny (secrets, outside home),
@@ -130,8 +130,9 @@ A Job started this way can finish with no person in the loop. A dead orchestrato
   With this, worker permissions are restrictive by default: no
   dialog ever waits for a person — in every workflow, not just
   coworker.
-- **Fail recovery, both halves.** Detect: `audit` (unadmitted panes),
-  `sweep` (running Job, dead orchestrator pid). Recover, ask-first: a
+- **Fail recovery, both halves.** Detect: `audit` (agents live on the
+  node that no Job books), `sweep` (running Job, dead orchestrator pid) —
+  both ask the node through the driver (ADR 0019), never a registry. Recover, ask-first: a
   dead orchestrator parks the Job `orphaned` in a derived queue —
   announced on the periodic check, never a wake, never
   auto-resurrected (what you killed stays killed); graceful stops pause

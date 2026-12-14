@@ -3,8 +3,9 @@
 // fail | continue | regrade | fork | register | promote | plugin install|uninstall|status — the start door is run. It reads workflow.toml and
 // starts that workflow's engine. The rest read and finish the OS disk
 // (~/.local/share/whitehartlane). jobs lists every Job record with its state
-// and receipt; audit diffs live shep panes against booked panes (every
-// pane is born booked — a live pane no Job admits is a violation); sweep
+// and receipt; audit asks THE NODE, through the driver, which agents are
+// live, and diffs that against booked panes (every pane is born booked —
+// a live pane no Job admits is a violation); sweep
 // parks running Jobs whose orchestrator died without a graceful stop in
 // the ask-first queue — orphaned, not aborted, never auto-resurrected;
 // pause SIGTERMs a live orchestrator, which drains to its boundary and
@@ -31,8 +32,8 @@ import { stopConfigOf, stopEligibility } from "../src/doors/stop-rule.ts"
 import { refreshWait } from "../src/doors/refresh.ts"
 import { defaultRunner, jsonAt } from "../src/doors/runners.ts"
 import { forkLevy } from "../src/adapters/fork.ts"
-import { retirePanesVerified, retroClosure, teardownReviewLabs } from "../src/adapters/teardown.ts"
-import { CLOSE_WAIT_MS, closeThroughDriver, driverDoor } from "../src/driver/client.ts"
+import { retroClosure, teardownReviewLabs } from "../src/adapters/teardown.ts"
+import { DRIVER_WAIT_MS, closeThroughDriver, driverDoor, lookThroughDriver } from "../src/driver/client.ts"
 import { regradeJob } from "../src/doors/resume.ts"
 import { allLevyPanes, levyPaneByPane, registerLevyPane } from "../src/adapters/levy-pane.ts"
 import { rebirthExitCode, rebirthRunner, runnerDoor, spawnRunner } from "../src/adapters/levy.ts"
@@ -82,35 +83,6 @@ function parseDuration(raw) {
 /** @typedef {{ label: string, pane: string }} LivePane */
 
 /** @returns {LivePane[]} */
-// the shep runner adapter (#119): every shep call answers as a
-// {status, stdout, stderr} triple — the verified retire and the retro
-// pass decide on STATUS, and a refusal's stderr becomes the loud line
-const shepRun = (args) => {
-  try {
-    const stdout = execFileSync("shep", args, { encoding: "utf8", timeout: 30_000 })
-    return { status: 0, stdout, stderr: "" }
-  } catch (err) {
-    const e = err
-    return { status: e.status ?? 1, stdout: e.stdout ?? "", stderr: e.stderr ?? e.message ?? "" }
-  }
-}
-
-function shepStatus() {
-  try {
-    const out = execFileSync("shep", ["status"], { encoding: "utf8", timeout: 30_000 })
-    return out
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line && !line.startsWith("name ") && !line.startsWith("status:"))
-      .map((line) => {
-        const [label, pane] = line.split(/\s+/)
-        return { label, pane }
-      })
-      .filter((p) => p.label && p.pane)
-  } catch {
-    return []
-  }
-}
 
 // the runner seam (src/runners.ts): one place the external CLIs are
 // dialed — shared with the Rail, swappable when the substrate changes
@@ -191,6 +163,13 @@ function livePanesOf(job, live) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+// the driver's own entry file, and how long this door waits for its
+// answer (AGENTIC_OS_DRIVER_WAIT_MS, default 10 s)
+const driverAt = () => ({
+  door: driverDoor(resolve(dirname(fileURLToPath(import.meta.url)))),
+  waitMs: Number(process.env.AGENTIC_OS_DRIVER_WAIT_MS) || DRIVER_WAIT_MS,
+})
+
 // abort — kill semantics (ADR 5): SIGKILL the orchestrator, then THE
 // DRIVER closes the job's panes and reports what the node said. The door
 // has no hands here (ADR 0019): it writes a request, waits, and the
@@ -235,7 +214,7 @@ async function abortOne(job) {
   const report = await closeThroughDriver(
     { sid: job.sid, jid: job.id },
     job.panes.map((p) => ({ label: p.label, pane: p.pane, open: p.died === undefined })),
-    { door: driverDoor(resolve(dirname(fileURLToPath(import.meta.url)))), waitMs: Number(process.env.AGENTIC_OS_ABORT_WAIT_MS) || CLOSE_WAIT_MS },
+    { ...driverAt(), by: "abort" },
   )
   const name = (p) => `${p.label}${p.pane ? ` (pane ${p.pane})` : ""}`
   for (const o of report.result?.panes ?? []) {
@@ -1273,8 +1252,19 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
       cleanRefusal,
       cleanRefusal ? "refused a program-less dir by name (fatal: no workflow.toml)" : `probe rc=${probe.status} without the named refusal: ${(probe.stderr ?? "").split("\n")[0]}`,
     )
-    const shep = spawnSync("shep", ["status"], { encoding: "utf8", timeout: 10_000 })
-    say("shep panes", shep.status === 0, shep.status === 0 ? `${(shep.stdout.match(/^\s*\S+\s+\S+/gm) ?? []).length} pane row(s)` : `shep status rc=${shep.status} — is the multiplexer up?`)
+    const look = await lookThroughDriver({ ...driverAt(), by: "doctor" })
+    const off = process.env.AGENTIC_OS_DRIVER === "0"
+    say(
+      "node",
+      look.node !== null || off,
+      look.node
+        ? look.node.agents
+          ? `asked through the driver: ${look.node.panes?.length ?? "?"} pane(s), ${look.node.agents.length} agent(s)`
+          : "the driver answered, the node did not — is the multiplexer up?"
+        : off
+          ? "not asked — the driver is off (AGENTIC_OS_DRIVER=0)"
+          : look.why,
+    )
     say("OS disk", jobs.length >= 0, `${jobs.length} job record(s) under ${process.env.AGENTIC_OS_HOME ?? "~/.local/share/whitehartlane"}`)
     // THE stale-booking oracle (store.ts bookingStale) — same answer
     // as the sweep and the booking probe (r18 principles-11)
@@ -1289,16 +1279,29 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
   }
 
   if (cmd === "audit") {
-    const live = shepStatus()
+    // WHAT IS ALIVE IS WHAT THE NODE LISTS, asked through the driver.
+    // The door reads no registry: one can list panes the node no longer
+    // has (2026-12-14: 55 of its 55 rows were ghosts), and its header
+    // lines once read as 106 panes.
+    const look = await lookThroughDriver({ ...driverAt(), by: "audit" })
+    if (!look.node?.agents) {
+      console.error(`audit: the node was not asked — ${look.node ? "it did not answer agent list" : look.why}`)
+      process.exitCode = 2
+      return
+    }
+    const live = look.node.agents.map((a) => ({ label: a.name, pane: a.pane }))
     const admitted = new Set([
       ...jobs.flatMap((job) => job.panes.map((p) => p.label)),
       ...allLevyPanes().map((r) => r.pane),
     ])
     const bastards = live.filter((p) => !admitted.has(p.label))
     const stalled = jobs.filter((job) => bookingStale(job, Date.now()))
-    console.log(`panes live in shep: ${live.length}; admitted by Jobs: ${live.length - bastards.length}`)
+    const openBooked = new Set(jobs.flatMap((job) => job.panes.filter((p) => p.died === undefined).map((p) => p.label)))
+    const bookedAlive = live.filter((p) => openBooked.has(p.label)).length
+    console.log(`panes on the node: ${look.node.panes?.length ?? "?"}; agents: ${live.length}; admitted by Jobs: ${live.length - bastards.length}`)
+    console.log(`Jobs book ${openBooked.size} open pane(s); ${bookedAlive} of them are on the node`)
     for (const pane of bastards) {
-      console.log(`UNADMITTED ${pane.label} (${pane.pane}) — no booked birth; retire it: shep retire ${pane.label}`)
+      console.log(`UNADMITTED ${pane.label} (${pane.pane}) — live on the node, booked by no Job; whitehartlane sweep closes whl's own`)
     }
     for (const job of stalled) {
       console.log(`STALLED ${job.id} — orchestrator pid ${job.pid} is gone; run: whitehartlane sweep`)
@@ -1321,7 +1324,13 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
   }
 
   if (cmd === "sweep") {
-    const live = shepStatus()
+    // what is live comes from THE NODE, through the driver — never a
+    // registry (ADR 0019)
+    const look = await lookThroughDriver({ ...driverAt(), by: "sweep" })
+    const live = look.node?.agents?.map((a) => ({ label: a.name, pane: a.pane })) ?? []
+    if (!look.node?.agents) {
+      console.log(`sweep: the node was not asked (${look.node ? "it did not answer agent list" : look.why}) — no pane is counted live, none is closed`)
+    }
     let swept = 0
     for (const job of jobs) {
       if (job.state !== "running") continue
@@ -1365,18 +1374,42 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     // the retro pass must never kill a park's restart material.
     const retro = retroClosure(live, jobs)
     let retroClosed = 0
-    for (const d of retro.filter((x) => x.close)) {
-      const r = retirePanesVerified([d.label], shepRun)
-      if (r.closed.length > 0) {
-        retroClosed += 1
-        console.log(`retro: closed ${d.label} — ${d.why}`)
-      } else {
-        console.error(`retro: ${d.label} retire REFUSED (${r.refused[0]?.why}) — close by hand: shep retire ${d.label}`)
+    let retroLeft = 0
+    if (look.node?.agents) {
+      // one request per owning Job, and one for the panes no Job claims
+      const groups = new Map()
+      for (const d of retro.filter((x) => x.close)) {
+        const owner = jobs.find((j) => j.panes.some((p) => p.label === d.label))
+        const key = owner ? `${owner.sid}/${owner.id}` : "no Job"
+        if (!groups.has(key)) groups.set(key, { owner, panes: [] })
+        groups.get(key).panes.push({
+          label: d.label,
+          pane: live.find((p) => p.label === d.label)?.pane,
+          open: owner ? owner.panes.find((p) => p.label === d.label)?.died === undefined : false,
+        })
+      }
+      for (const { owner, panes } of groups.values()) {
+        const report = await closeThroughDriver(owner ? { sid: owner.sid, jid: owner.id } : undefined, panes, { ...driverAt(), by: "sweep" })
+        for (const o of report.result?.panes ?? []) {
+          const why = retro.find((x) => x.label === o.label)?.why ?? ""
+          if (o.state === "gone" || o.state === "reused") {
+            retroClosed += 1
+            console.log(`retro: closed ${o.label} — ${why}`)
+          } else {
+            retroLeft += 1
+            console.error(`retro: ${o.label} NOT closed (${o.state}: ${o.why}) — ${why}`)
+          }
+        }
+        if (!report.result && report.survivors.length > 0) {
+          retroLeft += report.survivors.length
+          console.error(`retro: ${report.survivors.length} pane(s) NOT CONFIRMED — ${report.why}`)
+        }
       }
     }
     const parts = []
     if (swept > 0) parts.push(`${swept} Job(s) parked for a continue decision`)
     if (retroClosed > 0) parts.push(`${retroClosed} dead pane(s) closed (retro, #143)`)
+    if (retroLeft > 0) parts.push(`${retroLeft} dead pane(s) NOT closed (retro)`)
     // THE JANITOR (momentum-3105/3106): the every-end watcher rule on
     // the daemon's own clock — a hard-killed run's orphaned fixture
     // watcher is reaped here even if no test ever runs again. Every
@@ -1385,6 +1418,7 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     const reaped = sweepZombies({ spareInFlight: true, actor: "janitor", quiet: true })
     if (reaped > 0) parts.push(`${reaped} zombie watcher(s) reaped (janitor kill log: ${killLogPath()})`)
     console.log(parts.length === 0 ? "sweep: nothing to finish" : `sweep: ${parts.join("; ")}`)
+    if (retroLeft > 0) process.exitCode = 1
     return
   }
 
