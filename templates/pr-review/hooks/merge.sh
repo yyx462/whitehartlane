@@ -106,6 +106,17 @@ case "$verdict" in
         exit 1
       fi
     fi
+    # THE CARRIED GUARD (the delta law): a round after a reject reads
+    # only the new bytes; the earlier findings ride forward as their
+    # repros (prove.sh runs them first) and a carried one still BLOCKS.
+    # An accept that still names one refuses — a narrow round cannot
+    # declare the PR clean over a finding its own test did not refute.
+    # Unreadable or malformed carried = refuses (never merges blind).
+    carried_ids="$(node -e 'const v = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const c = v.carried ?? []; process.stdout.write(Array.isArray(c) ? c.join(",") : "malformed")' "$prog/data/review/verdict.json" 2>/dev/null || echo "unreadable")"
+    if [ -n "$carried_ids" ]; then
+      echo "merge: the verdict says accept but earlier finding(s) still block — carried: ${carried_ids}; a delta round cannot declare the PR clean over a finding its own repro did not refute; fix them or overrule" >&2
+      exit 1
+    fi
     # THE UNANSWERED-P0 CHECK (momentum-3002, 2026-11-02; window +
     # pathspec corrected r23): the chain proves READS; this proves
     # ANSWERS. Three laws: (1) a P0's era is its FLAGGING round's head

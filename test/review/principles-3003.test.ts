@@ -40,6 +40,15 @@
 // review judges exactly base..head (the door's own message: "the
 // review judges exactly base..head") — so the blocked file IS in the
 // reading and the assertion PASSES on BASE.
+//
+// ADAPTED AT ADOPTION (lever-delta): the unresolved era is no longer
+// the mechanism. A round after a reject now reads from the rejecting
+// verdict's own head, and the law above is kept by the carry-forward —
+// every blocked finding rides forward as its own repro and prove.sh
+// runs it on HEAD first (pinned by test/review/lever-delta.test.ts).
+// This repro's P0 carries NO repro, so nothing can track it: the door
+// must not narrow past a finding it cannot verify and falls back to the
+// full era. The assertion below is unchanged and now pins that fallback.
 import assert from "node:assert/strict"
 import { execSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -63,7 +72,7 @@ const writeVerdict = (sid: string, v: Record<string, unknown>) => {
   writeFileSync(join(dir, "verdict.json"), JSON.stringify(v))
 }
 
-test("principles-3003: a round after a REJECTING verdict must still read the bytes that verdict blocked", () => {
+test("principles-3003: a round after a REJECTING verdict must still read the bytes that verdict blocked — when the finding cannot be tracked by its repro", () => {
   const tmp = mkdtempSync(join(tmpdir(), "aos-p3003-"))
   try {
     const repo = join(tmp, "repo")

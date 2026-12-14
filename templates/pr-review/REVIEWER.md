@@ -29,6 +29,17 @@ its twin** (the drain path fixed, the stop path forgotten).
    only where you can name the provably affected code. No style, no
    naming, no "consider adding".
 
+## Rounds after a reject (the delta law)
+
+On a round after a reject the diff is only the new bytes since the
+rejecting round's head. The earlier findings are verified by their
+tests: the prove gate re-runs every open repro on HEAD before it
+judges anything new. So do not re-report them (a finding on a carried
+repro is a duplicate, never a second block) and never write your own
+repro at a path `review/prior/open.json` names. For each one whose fix
+is in this diff, check its twins — search the whole repo for every
+other site making the same decision. Then hunt the new bytes.
+
 ## Severity
 
 - **P0** violates an INVARIANT on a normal path (data loss, early

@@ -19,9 +19,9 @@
 // judge the program (prepareRun in check mode — grammar, deliverables).
 import { execFileSync } from "node:child_process"
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { basename, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { parse as parseToml } from "smol-toml"
-import { verdictsForBranch } from "./ship.ts"
+import { verdictsForBranch, type BlockedFinding, type Verdict } from "./ship.ts"
 import { clustersOf, stopConfigOf } from "./stop-rule.ts"
 
 export type ReviewArgs = {
@@ -65,7 +65,17 @@ export type ReviewArgs = {
 }
 
 export type ReviewReady =
-  | { ok: true; dir: string; skipped: false; headShort: string; untuned?: true; model?: string; modelDefaulted?: true }
+  | {
+      ok: true
+      dir: string
+      skipped: false
+      headShort: string
+      untuned?: true
+      model?: string
+      modelDefaulted?: true
+      /** set only when a rejecting round could not be narrowed past (its repros are gone) — the receipt says why the span is the full era */
+      spanNote?: string
+    }
   | { ok: true; dir: null; skipped: true; why: string; files: number }
   | { ok: false; why: string; code: 1 | 2 }
 
@@ -739,6 +749,30 @@ function stripTemperaturePins(toml: string, unresolved: Set<string>): string {
   return membersPass?.text ?? unitsPass?.text ?? lines.join("\n")
 }
 
+// the carry-forward: a REJECT's blocked findings, each tracked by the
+// repro its own job rode out to data/review/repros/. Undefined + a why
+// when any one is gone — the caller then re-reads the full era.
+type Carry = { open: BlockedFinding[]; repros: Map<string, Buffer> }
+
+function carryOf(reject: { verdict: Verdict; path: string }): { carry?: Carry; why?: string } {
+  const repros = join(dirname(dirname(dirname(reject.path))), "data", "review", "repros")
+  const open = reject.verdict.blocked
+  if (!Array.isArray(open)) return { why: "its verdict carries no readable blocked list" }
+  const kept = (tp: string | undefined): tp is string =>
+    typeof tp === "string" && !tp.startsWith("/") && !tp.split("/").includes("..") && existsSync(join(repros, tp))
+  const lost = open.filter((b) => !kept(b.repro?.test_path))
+  if (lost.length > 0) return { why: `the repro of ${lost.map((b) => b.id).join(", ")} is gone (${repros})` }
+  return {
+    carry: {
+      open,
+      repros: new Map(open.flatMap((b): [string, Buffer][] => {
+        const tp = b.repro?.test_path
+        return kept(tp) ? [[tp, readFileSync(join(repros, tp))]] : []
+      })),
+    },
+  }
+}
+
 export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewReady {
   const repo = resolve(args.repo)
   if (!existsSync(join(repo, ".git"))) {
@@ -783,32 +817,43 @@ export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewRea
   } catch {
     return { ok: false, why: `head ${head} is not ahead of base ${base} — merge or rebase base into head first (the review judges exactly base..head)`, code: 2 }
   }
-  // DELTA ROUNDS (the owner's convergence ruling, 2026-11-02) with the
-  // UNRESOLVED-ERA law (principles-3003, r22): a round reads the
-  // commits no ACCEPT has vouched for.
-  //   - the newest prior verdict ACCEPTED at hA → the round reads the
-  //     delta hA..head (the fix/extension commits since the vouch)
-  //   - the newest prior verdict REJECTED (or the rail refused) → the
-  //     round re-reads from the LAST ACCEPT's head, or base when no
-  //     accept exists: the bytes a rejecting verdict blocked stay in
-  //     the reading until some accept vouches for them. The merge
-  //     boundary proves the tiling (merge.sh's JUDGED_SPANS sweep) and
-  //     answers P0s (STOP_HISTORY's p0 flags vs the verdict's
-  //     judgedFrom) — no unjudged, unanswered byte rides.
-  //   - a re-levy at an UNCHANGED head re-reads that verdict's own
-  //     span (its judgedFrom), never more.
+  // DELTA ROUNDS (the owner's convergence ruling, 2026-11-02): a round
+  // reads only what no earlier verdict vouched for.
+  //   - the newest prior verdict ACCEPTED at hA → hA..head
+  //   - the newest REJECTED at hR on this trunk → hR..head: every finding
+  //     it blocked rides forward as its own repro (prior/, written below;
+  //     prove.sh runs each on HEAD first — absence is not a fix, only a
+  //     passing repro is), so the narrow read never vouches for a byte
+  //   - a repro gone, or the trunk moved since that reject (its spans
+  //     cannot tile from the new base) → the FULL unresolved era: the
+  //     last accept's head, or base
+  //   - a re-levy at an UNCHANGED head re-reads that verdict's own span
   let spanFrom = baseSha
+  let carried: Carry | undefined
+  let spanNote: string | undefined
   try {
     const priors = verdictsForBranch(repo, headSha, { base: baseSha })
     const newest = priors[0]
     const priorSame = priors.find((r) => r.verdict.head === headSha)
     const lastAccept = priors.find((r) => r.verdict.verdict === "accept")
-    if (newest && newest.verdict.head === headSha && newest.verdict.judgedFrom) {
+    // a REJECT on this trunk, at a known head — the one verdict a round may narrow past
+    const reject = newest?.verdict.verdict === "reject" && newest.verdict.base === baseSha && newest.verdict.head ? newest : undefined
+    const rejectHead = reject?.verdict.head ?? ""
+    const plan: { carry?: Carry; why?: string } = reject ? carryOf(reject) : {}
+    carried = plan.carry
+    if (newest && newest.verdict.head === headSha && newest.verdict.judgedFrom && (!reject || carried)) {
       spanFrom = newest.verdict.judgedFrom
     } else if (newest?.verdict.verdict === "accept") {
       spanFrom = newest.verdict.head
+    } else if (reject && carried && rejectHead !== headSha) {
+      spanFrom = rejectHead
     } else if (newest) {
       spanFrom = lastAccept?.verdict.head ?? baseSha
+      if (rejectHead && plan.why) {
+        spanNote =
+          `the rejecting round at ${rejectHead.slice(0, 8)} is not narrowed past — ${plan.why}; ` +
+          `the span is the FULL unresolved era (${spanFrom.slice(0, 8)}..${headSha.slice(0, 8)}): every byte is re-read`
+      }
     } else if (priorSame?.verdict.judgedFrom) {
       spanFrom = priorSame.verdict.judgedFrom
     }
@@ -841,8 +886,10 @@ export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewRea
   // between the gate's read and this one (--gate-only makes the window
   // caller-controlled) — the ledger row is already written, and an
   // audit nobody runs measures nothing. One decision, one answer at
-  // both arms of "the class flipped under it".
-  if (!args.auditLevy && files.every((f) => DOCS_ONLY.test(f) || DOCS_PATH.test(f))) {
+  // both arms of "the class flipped under it". A round that carries
+  // earlier findings never skips, whatever its own bytes are: their
+  // repros still owe this head a verdict.
+  if (!args.auditLevy && !carried?.open.length && files.every((f) => DOCS_ONLY.test(f) || DOCS_PATH.test(f))) {
     return { ok: true, dir: null, skipped: true, why: "docs-only diff", files: files.length }
   }
   // ONE truthiness rule for a declared model (r10: four lenses caught
@@ -1247,6 +1294,16 @@ export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewRea
   // the door's own law, not by a new one.
   mkdirSync(join(dir, "data", "review"), { recursive: true })
   writeFileSync(join(dir, "data", "review", "config.sh"), lines.join("\n") + "\n")
+  // the carry-forward's seat: the earlier findings and their repros
+  // ride data/ (the staged carrier) — prove.sh reads them first
+  if (carried) {
+    const prior = join(dir, "data", "review", "prior")
+    for (const [tp, bytes] of carried.repros) {
+      mkdirSync(dirname(join(prior, "repros", tp)), { recursive: true })
+      writeFileSync(join(prior, "repros", tp), bytes)
+    }
+    writeFileSync(join(prior, "open.json"), JSON.stringify(carried.open, null, 2) + "\n")
+  }
   // THE ONE READER (gate-r17 — the design replacement the grammar grind
   // forced): "which lens units did this program materialize?" is
   // answered ONCE, by the door's own smol-toml parse of the FINAL
@@ -1328,6 +1385,7 @@ export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewRea
     ...(untunedAudit ? { untuned: true as const } : {}),
     ...(levyModel !== undefined ? { model: levyModel } : {}),
     ...(modelDefaulted ? { modelDefaulted: true as const } : {}),
+    ...(spanNote ? { spanNote } : {}),
   }
 }
 
@@ -1341,6 +1399,7 @@ export function reviewReceipt(r: ReviewReady): string {
     ...(r.model
       ? [`review: model ${r.model}${r.modelDefaulted ? " (defaulted — rung 1 of the template's [fallback] ladder, the cheapest seat; --model overrides)" : ""}`]
       : []),
+    ...(r.spanNote ? [`review: ${r.spanNote}`] : []),
     `review: levy it with: whl run ${r.dir} --from <tool>:<session-id>`,
     `review: the staged run dir carries the verdict (data/review/verdict.json); feedback/ lands beside it on reject`,
   ].join("\n")
