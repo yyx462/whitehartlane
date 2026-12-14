@@ -460,12 +460,14 @@ export function attachPane(
   return job
 }
 
-export function killPane(job: JobRecord, label: string): JobRecord {
+// `actor` names who closed the pane, for the trace. The driver is the
+// one writer that books a death it OBSERVED at the node — it passes why.
+export function killPane(job: JobRecord, label: string, actor: string = "orchestrator", why?: string): JobRecord {
   const pane = job.panes.find((p) => p.label === label)
   if (pane && !pane.died) {
     pane.died = new Date().toISOString()
     saveJob(job)
-    appendEvent(job.sid, { actor: "orchestrator", kind: "pane.died", jid: job.id, label })
+    appendEvent(job.sid, { actor, kind: "pane.died", jid: job.id, label, ...(why ? { why } : {}) })
   }
   return job
 }
