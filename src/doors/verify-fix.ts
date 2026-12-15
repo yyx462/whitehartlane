@@ -101,9 +101,16 @@ function runCapped(timeoutBin: boolean, seconds: number, bin: string, args: stri
 
 const inside = (root: string, rel: string): boolean => resolve(root, rel).startsWith(resolve(root) + sep)
 
+// degraded rides BOTH arms: a repro's own output cannot tell a missing
+// node_modules from a genuinely missing module — both print
+// ERR_MODULE_NOT_FOUND and classify load-error; a dep reached from
+// inside a test body, beside a dep-free test that passed, lands as
+// runtime-error. The install's exit status is the ONE discriminator, so
+// a refusal under a degraded install names it — or the operator reads an
+// install failure as a property of the fix
 export type FixVerify =
   | { ok: true; passes: Array<{ id: string; test_path: string }>; degraded?: string }
-  | { ok: false; code: number; why: string }
+  | { ok: false; code: number; why: string; degraded?: string }
 
 export function verifyFix(opts: {
   repo: string
@@ -168,6 +175,9 @@ export function verifyFix(opts: {
         why:
           `verified fix REFUSED on ${at} — ${stuck.length} of ${results.length} finding(s) not resolved (nothing merged):\n` +
           stuck.map((r) => `  ${r.id} (${r.severity}): its repro ${r.tp} ${STILL[r.state]}${r.state === "flaky" ? `: ${r.a} then ${r.b}` : ""}`).join("\n"),
+        // every refusal, not only a "cannot load" one: the missing deps
+        // surface under other states too (see FixVerify)
+        ...(degraded ? { degraded } : {}),
       }
     }
     return { ok: true, passes: results.map(({ id, tp }) => ({ id, test_path: tp })), degraded }

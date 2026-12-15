@@ -327,6 +327,24 @@ test("the checkout's deps are installed: a repro needing node_modules passes —
   }
 })
 
+test("a degraded install is named on EVERY refusal it may have caused — a dep reached from inside a test body refuses as a crash, not 'cannot load'", () => {
+  // measured: with a dep-free test passing first in the same file, the
+  // missing dep's error no longer classifies load-error (prove.sh's
+  // isLoadError requires that NO test passed) — the repro's own output
+  // then reads as a broken fix; only the install's exit status knows
+  const NEEDS_DEP_LATE = `${HEAD}import { createRequire } from "node:module"\ntest("no deps", () => { assert.equal(1, 1) })\ntest("needs deps", () => { assert.equal(createRequire(import.meta.url)("tiny-dep").two(), 2) })\n`
+  const w = world({ deps: "broken", findings: [{ id: "m-1", body: NEEDS_DEP_LATE }] })
+  try {
+    const r = w.ship()
+    assert.equal(r.status, 2, `stdout: ${r.stdout}\nstderr: ${r.stderr}`)
+    assert.match(r.stderr, /m-1 \(P1\): its repro test\/review\/m-1\.test\.ts crashes on a non-assertion error/)
+    assert.match(r.stderr, /deps install degraded/, "the refusal names the install — the repro's own output cannot")
+    NOTHING_MERGED(w)
+  } finally {
+    w.done()
+  }
+})
+
 test("the grammar: --help states the limit; one door per run; --pr stays a number", () => {
   const w = world({ fixed: true, findings: [{ id: "m-1" }] })
   try {
