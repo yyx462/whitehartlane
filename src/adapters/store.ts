@@ -460,12 +460,26 @@ export function attachPane(
   return job
 }
 
-export function killPane(job: JobRecord, label: string): JobRecord {
+// `actor` names who closed the pane, for the trace. The driver is the
+// one writer that books a death it OBSERVED at the node — it passes why.
+export function killPane(job: JobRecord, label: string, actor: string = "orchestrator", why?: string): JobRecord {
   const pane = job.panes.find((p) => p.label === label)
   if (pane && !pane.died) {
     pane.died = new Date().toISOString()
     saveJob(job)
-    appendEvent(job.sid, { actor: "orchestrator", kind: "pane.died", jid: job.id, label })
+    appendEvent(job.sid, { actor, kind: "pane.died", jid: job.id, label, ...(why ? { why } : {}) })
+  }
+  return job
+}
+
+// The driver found a pane ALIVE that the record had booked dead (an abort
+// that booked from intent): the record says what the node said.
+export function revivePane(job: JobRecord, label: string, actor: string, why: string): JobRecord {
+  const pane = job.panes.find((p) => p.label === label)
+  if (pane && pane.died !== undefined) {
+    pane.died = undefined
+    saveJob(job)
+    appendEvent(job.sid, { actor, kind: "pane.alive", jid: job.id, label, why })
   }
   return job
 }
@@ -1263,6 +1277,9 @@ export function projectJob(sid: string, jid: string): JobRecord | null {
     } else if (e.kind === "pane.died") {
       const pane = job.panes.find((p) => p.label === e.label)
       if (pane) pane.died = e.ts
+    } else if (e.kind === "pane.alive") {
+      const pane = job.panes.find((p) => p.label === e.label)
+      if (pane) pane.died = undefined
     } else if (e.kind === "pane.session") {
       const pane = job.panes.find((p) => p.label === e.label)
       if (pane?.transcript) pane.transcript.session_id = String(e.session_id)
