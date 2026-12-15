@@ -98,8 +98,24 @@ export class OpenCodeHost implements AgentHost {
         if (!spec.model) writeOpencodeModel(spec.cwd, m)
         writeOpencodeModelSettings(spec.cwd, m, { temperature: spec.temperature })
       }
+    } else {
+      // Other herdr-supported interactive agent CLIs (claude, codex,
+      // gemini, agy, cursor): refuse unsupported temperature pins
+      // honestly (INV-2 — never vanish), and forward model pins via
+      // --model when declared.
+      if (spec.temperature !== undefined) {
+        this.log(`temperature ${spec.temperature} for ${label}: ${spec.kind} carries no temperature key — refusing spawn (drop the pin or use opencode)`)
+        return false
+      }
+      if (spec.model) {
+        const modelArg = spec.model.includes("/") ? splitModel(spec.model).id : spec.model
+        tail.push("--model", modelArg)
+      }
     }
-    if (spec.resumeSession) tail.push("--session", spec.resumeSession)
+    if (spec.resumeSession) {
+      if (spec.kind === "claude") tail.push("--resume", spec.resumeSession)
+      else tail.push("--session", spec.resumeSession)
+    }
     const startArgs = tail.length ? ["--", ...tail] : []
     // NOTE (r4 divide-pane incident): worker panes must not inherit the
     // human's interactive surface (global MCP/integrations can pop auth

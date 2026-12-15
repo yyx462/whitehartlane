@@ -21,6 +21,7 @@ defects a correct review must find. A review is scored from its
 | `key` / `hits` / `coverage` | key defects, how many were found, `hits / key` (`null` when the case has no key) |
 | `blocked` | findings the prove gate blocked on |
 | `dups` | blocked findings that land on an already-hit key — the same bug found twice |
+| `fix_items` | items in the fix list the fixer is handed: the run's own `fix-plan.json` when it carries the verdict's blocked findings exactly, else the rail's rule (`templates/pr-review/hooks/lib/cluster.mjs`, imported — never re-spelled) over `blocked`. `blocked` → `fix_items` is the lever's before/after |
 | `extra` | blocked findings matching no key |
 | `false_positives` | `extra` on a control case (a correct PR); `null` elsewhere |
 | `advisories` | the verdict's advisory count |
@@ -39,7 +40,8 @@ two root causes, and one finding cannot score both.
 
 **Lane aggregate.** `coverage` = Σhits/Σkey · `verdict_accuracy` ·
 `false_positives` = Σ over control cases (`null` when the lane has none — not
-measured, never a vacuous zero) · `dup_ratio` = Σdups/Σhits · `unkeyed` = Σextra
+measured, never a vacuous zero) · `dup_ratio` = Σdups/Σhits · `fix_items_total`
+= Σfix_items · `unkeyed` = Σextra
 over history cases (reported, not scored: a history key is only "what the old
 rail proved") · `advisory_mean` (per round that produced a verdict) ·
 `wall_p50` / `wall_p90` / `wall_max` (nearest-rank) · `under_10_share` ·
@@ -108,8 +110,9 @@ Exit 0 (**PASS**) iff all four hold, else exit 1 (**REGRESS**): coverage
 `b ≥ a`. Verdict accuracy is gated because false positives cannot see the
 opposite failure: a rail that leaves a clean PR `refused` or `none` blocks
 nothing, yet can no longer merge at all. `dups`, `dup_ratio`,
-`advisory_mean`, tokens and `wall_p90` are printed as WATCH columns, not gated
-yet. A gated column nobody measured reads `n/a` and does not block.
+`advisory_mean`, tokens, `wall_p90` and `fix_items_total` are printed
+as WATCH columns, not gated yet. A gated column nobody measured reads
+`n/a` and does not block.
 
 `compare` refuses (exit 2) results with different pool hashes, splits or case
 sets: two runs that did not score the same cases are not comparable. With
@@ -153,6 +156,13 @@ copied whole into `scripted/`.
 
 The rehearsal proves the CHAIN and the scorer, never a lens's judgment, and it
 carries **no wall time**: a rehearsal's minutes are not the rail's speed.
+
+**The fix list, pinned.** `fix_items` reads the plan the real `divide.sh`
+wrote in each materialized program; the canned history rounds have none, so
+the rail's rule clusters their verdict. c2-twin 3 blocked → 1 item,
+c3-discount 1 → 1, c5-multi 1 → 1, m2-freshness 2 → 2, h1-ship-gate 8 → 2,
+h2-prompted-stamp 4 → 2, h3-review-gate 5 → 4 (five findings in four windows):
+`fix_items_total` 13, where one item per finding was 24.
 
 **A pin, not an approval.** `m1-expiry` is *accepted* by the rehearsal with
 both defects on board: its repro statically imports a module the base does not
@@ -221,6 +231,9 @@ not the commit it sits on.
 
 - **A rehearsal is not a measurement of the rail.** It carries no wall time
   and no tokens, and its findings are canned. Only `live` measures the rail.
+- **`fix_items` measures the list, not the convergence.** The bench runs no
+  fixer: a shorter list is the lever being pulled, not proof the loop
+  converges — that takes a live lane's rounds.
 - **The history key is only what the old rail proved.** `extra` on a history
   case is reported as `unkeyed`, never scored: a live lens may well find a
   real defect the old rail missed, and this bench cannot tell.

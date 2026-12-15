@@ -26,6 +26,7 @@ const {
   orphanJob,
   projectJob,
   readEvents,
+  revivePane,
   shortId,
   acquireLease,
   renewLeaseOf,
@@ -138,6 +139,27 @@ test("a Job's life is events; the record is a faithful projection", () => {
       "job.retired",
     ],
   )
+})
+
+test("a pane booked back alive stays alive in the projection — the node's word outranks an old death", () => {
+  const { session } = findOrOpenSession({ cwd: "/tmp/repo-driver-revive" })
+  const job = createJob({ sid: session.id, stoodUpBy: "standalone", workflow: "fan-out", task: "t", dir: jobRunDir(session.id, "y") })
+  attachPane(job, { label: "w-a", pane: "p1" })
+  attachPane(job, { label: "w-b", pane: "p2" })
+  killPane(job, "w-a")
+  killPane(job, "w-b")
+  revivePane(job, "w-b", "driver", "its agent is still on the node")
+  revivePane(job, "w-never-booked", "driver", "nothing to mark")
+
+  const back = loadJob(session.id, job.id)!
+  assert.deepEqual(back.panes.map((p) => p.died !== undefined), [true, false])
+  assert.deepEqual(projectJob(session.id, job.id)?.panes.map((p) => p.died !== undefined), [true, false], "a record rebuilt from the trace agrees")
+  const alive = readEvents(session.id).filter((e) => e.kind === "pane.alive")
+  assert.deepEqual(alive.map((e) => [e.actor, e.label, e.why]), [["driver", "w-b", "its agent is still on the node"]])
+
+  // a pane that is already alive books nothing a second time
+  revivePane(job, "w-b", "driver", "again")
+  assert.equal(readEvents(session.id).filter((e) => e.kind === "pane.alive").length, 1)
 })
 
 test("abortJob keeps the record with a reason, not a receipt", () => {

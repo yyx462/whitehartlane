@@ -68,23 +68,35 @@ Write the repro test into `review/head/test/review/` (path relative to
 that checkout goes in the finding's `repro.test_path`). Never modify
 anything else in the checkouts — they are evidence.
 
-## FEEDBACK TEMPLATE (the divide stage fills one per responsible party)
+## FEEDBACK TEMPLATE (one per source agent — the same list for all)
 
 ```
 # review feedback for <name>
 
-The pre-merge review rejected this PR. Your part — the findings pinned
-to the files your work produced:
+The pre-merge review rejected this PR. The blocked findings are ONE
+FIX LIST (data/review/fix-plan.json): an item per root cause — one
+file, one 40-line window — worst first, every finding of that cause
+inside it. All of it is yours.
 
-## <finding-id> <severity> — <invariant>
+## <item> — <severity> — <file>:<line> — <n> finding(s): <finding-id>, <finding-id>…
+
+ONE root cause: fix it ONCE, then answer every finding below by its id.  (n > 1 only)
+
+### <finding-id> — <severity> (<lens>)
 - claim: <claim>
 - location: <file>:<line_start>
+- invariant: <invariant>
 - scenario: <scenario>
-- proof: <outcome — introduced / incomplete-fix, with the runs>
 - reproduce: <repro.command> (in the repo checkout)
+- fix guarantee: <what a sound fix must ensure>
+- proof: <outcome — introduced / incomplete-fix>
+
+ADOPT: copy each repro test into the repo's own suite with the fix,
+assertion intact.
 
 Please check and refine:
-- fix exactly what each finding names, in the files you own;
+- fix each item ONCE at its root cause — its findings are one bug —
+  and answer every finding by id;
 - ADOPT the test: copy the finding's repro from the review's checkout
   into the repo's own test suite as part of your fix commit (the path
   your repo's conventions dictate), keeping its assertion intact — a
