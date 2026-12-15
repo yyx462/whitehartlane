@@ -476,7 +476,7 @@ test("compare: PASS when nothing gated regressed, with the watch columns beside"
   assert.match(out, /^dups\s+2\s+0\s+watch$/m)
   assert.match(out, /^fix_items_total\s+8\s+2\s+watch$/m, "the lever's column: a count, watched — never a gate")
   assert.match(out, /wall_p90\s+20\.000\s+9\.000\s+watch/)
-  assert.match(out, /PASS — coverage, verdict accuracy, false positives and the under-10 share did not regress$/m)
+  assert.match(out, /PASS — coverage, verdict accuracy, false positives, the under-10 share and the loop's round-2 coverage did not regress$/m)
   const same = compareResults(result(before()), result(before()))
   assert.equal(same.exit, 0)
   assert.match(same.lines.join("\n"), /PASS =/)
@@ -484,6 +484,20 @@ test("compare: PASS when nothing gated regressed, with the watch columns beside"
   const noisyPlan = compareResults(result(better()), result(better().map((c) => ({ ...c, fix_items: c.fix_items + 9 }))))
   assert.equal(noisyPlan.exit, 0)
   assert.match(noisyPlan.lines.join("\n"), /^fix_items_total\s+2\s+20\s+watch$/m)
+})
+
+test("compare: the PASS sentence is drawn from the gated list — it names every column the table gates, however many there are", () => {
+  const lines = compareResults(result(before()), result(before())).lines
+  const sentence = lines.find((l) => l.startsWith("PASS — "))!
+  const gated: string[] = []
+  for (const l of lines.slice(1)) {
+    if (/\s+(watch|info)$/.test(l)) break
+    gated.push(l.trim().split(/\s+/)[0]!)
+  }
+  assert.deepEqual(gated, ["coverage", "verdict_accuracy", "false_positives", "under_10_share", "loop_round2_coverage"], "the gated block, read off the printout")
+  const named = sentence.slice("PASS — ".length, -" did not regress".length).split(/, | and /)
+  assert.equal(named.length, gated.length, `the table gates ${gated.length} column(s) — ${gated.join(", ")} — and the sentence names ${named.length}: ${named.join(" / ")}`)
+  assert.equal(sentence, "PASS — coverage, verdict accuracy, false positives, the under-10 share and the loop's round-2 coverage did not regress")
 })
 
 test("compare: a rail that can no longer merge a clean PR REGRESSES — verdict accuracy is gated, with or without false positives", () => {

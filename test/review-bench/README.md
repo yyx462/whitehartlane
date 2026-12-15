@@ -111,14 +111,17 @@ coverage               0.500      1.000   PASS +0.500
 verdict_accuracy       1.000      1.000   PASS =
 false_positives        0.000      0.000   PASS =
 under_10_share         0.000      1.000   PASS +1.000
+loop_round2_coverage   1.000      1.000   PASS =
 dup_ratio              2.000      0.000   watch
 …
-PASS — coverage, verdict accuracy, false positives and the under-10 share did not regress
+PASS — coverage, verdict accuracy, false positives, the under-10 share and the loop's round-2 coverage did not regress
 ```
 
 Exit 0 (**PASS**) iff all five hold, else exit 1 (**REGRESS**): coverage
 `b ≥ a` · verdict_accuracy `b ≥ a` · false_positives `b ≤ a` · under_10_share
-`b ≥ a` · loop_round2_coverage `b ≥ a`. Verdict accuracy is gated because false
+`b ≥ a` · loop_round2_coverage `b ≥ a`. The PASS sentence is drawn from that
+same list, so it cannot name fewer columns than the table gates. Verdict
+accuracy is gated because false
 positives cannot see the opposite failure: a rail that leaves a clean PR
 `refused` or `none` blocks nothing, yet can no longer merge at all. The loop's
 round-2 coverage is gated on its own line: the lane's `coverage` blends both

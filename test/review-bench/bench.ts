@@ -450,6 +450,8 @@ export type Comparison = { exit: 0 | 1 | 2; verdict: "PASS" | "REGRESS" | "REFUS
 // blocks nothing (zero false positives) yet can no longer merge at all.
 const GATED = ["coverage", "verdict_accuracy", "false_positives", "under_10_share", "loop_round2_coverage"] as const
 const RISES = new Set<string>(["coverage", "verdict_accuracy", "under_10_share", "loop_round2_coverage"])
+const PROSE: Record<(typeof GATED)[number], string> = { coverage: "coverage", verdict_accuracy: "verdict accuracy", false_positives: "false positives", under_10_share: "the under-10 share", loop_round2_coverage: "the loop's round-2 coverage" }
+const PASS_LINE = `PASS — ${GATED.slice(0, -1).map((m) => PROSE[m]).join(", ")} and ${PROSE[GATED[GATED.length - 1]]} did not regress`
 
 export function compareResults(a: Result, b: Result, opts: { release?: boolean } = {}): Comparison {
   const refuse = (why: string): Comparison => ({ exit: 2, verdict: "REFUSED", lines: [why] })
@@ -488,7 +490,7 @@ export function compareResults(a: Result, b: Result, opts: { release?: boolean }
   if (GATED.some((m) => a.aggregate[m] === null || b.aggregate[m] === null)) {
     lines.push("n/a on a gated column: that metric was not measured on one side — it does not block (a rehearsal carries no wall time; a lane where no loop reached round 2 carries no loop coverage)")
   }
-  lines.push(fails.length ? `REGRESS — ${fails.join("; ")}` : "PASS — coverage, verdict accuracy, false positives and the under-10 share did not regress")
+  lines.push(fails.length ? `REGRESS — ${fails.join("; ")}` : PASS_LINE)
   if (a.split !== "holdout") lines.push("DEV SPLIT — a release needs the same result on holdout")
   return { exit: fails.length ? 1 : 0, verdict: fails.length ? "REGRESS" : "PASS", lines }
 }
