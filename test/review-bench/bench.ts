@@ -106,10 +106,12 @@ process.on("exit", cleanupTmp)
 
 // ── the case pool ───────────────────────────────────────────────────
 export type Size = "small" | "medium" | "long"
-export type Source = "seeded" | "history" | "control"
+export type Source = "seeded" | "history" | "control" | "loop"
 export type Split = "dev" | "holdout"
 export type Expect = "reject" | "accept" | "skip"
 export type KeyDefect = { id: string; file: string; line: number; severity: string; claim: string; test: string; reference: "base" | "ref" }
+// a loop = one PR reviewed at two heads in order (a real round 1, the fix, its real round 2); each round's keys are that round's own
+export type Round = { n: number; head_sha: string; key: KeyDefect[] }
 export type Case = {
   id: string
   title: string
@@ -117,10 +119,11 @@ export type Case = {
   source: Source
   split: Split
   expect: Expect
-  key: KeyDefect[]
+  key: KeyDefect[] // every round's keys, flattened, for a loop
   dir: string
   build?: { builder: string; subdir: string; base: string; head: string }
   history?: { base_sha: string; head_sha: string; ref_sha: string }
+  loop?: { base_sha: string; ref_sha: string; rounds: Round[] }
 }
 
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], what: string): T => {
@@ -130,6 +133,11 @@ const oneOf = <T extends string>(v: unknown, allowed: readonly T[], what: string
 const nonEmpty = (v: unknown, what: string): string => {
   if (typeof v !== "string" || !v.trim()) throw new Error(`${what}: expected a non-empty string, got ${JSON.stringify(v)}`)
   return v
+}
+const fullSha = (v: unknown, what: string): string => {
+  const s = nonEmpty(v, what)
+  if (!/^[0-9a-f]{40}$/.test(s)) throw new Error(`${what}: a full 40-hex sha, got ${s}`)
+  return s
 }
 
 export function loadCases(dir = CASES_DIR): Case[] {
@@ -142,41 +150,54 @@ export function loadCases(dir = CASES_DIR): Case[] {
     const t = parseToml(readFileSync(file, "utf8")) as Record<string, unknown>
     const id = nonEmpty(t.id, `${ent.name}: id`)
     if (id !== ent.name) throw new Error(`${relative(ROOT, file)}: id ${JSON.stringify(id)} does not match its dir ${ent.name}`)
-    const source = oneOf(t.source, ["seeded", "history", "control"], `${id}: source`)
+    const source = oneOf(t.source, ["seeded", "history", "control", "loop"], `${id}: source`)
+    const keysOf = (raw: unknown, what: string): KeyDefect[] =>
+      ((raw ?? []) as Record<string, unknown>[]).map((k) => ({
+        id: nonEmpty(k.id, `${what}.id`),
+        file: nonEmpty(k.file, `${what}.file`),
+        line: Number(k.line),
+        severity: oneOf(k.severity, ["P0", "P1"], `${what}.severity`),
+        claim: nonEmpty(k.claim, `${what}.claim`),
+        test: nonEmpty(k.test, `${what}.test`),
+        reference: oneOf(k.reference, ["base", "ref"], `${what}.reference`),
+      }))
     const kase: Case = {
       id,
       title: nonEmpty(t.title, `${id}: title`),
       size: oneOf(t.size, ["small", "medium", "long"], `${id}: size`),
       source,
       split: oneOf(t.split, ["dev", "holdout"], `${id}: split`),
-      expect: oneOf(t.expect, ["reject", "accept", "skip"], `${id}: expect`),
-      key: ((t.key ?? []) as Record<string, unknown>[]).map((k) => ({
-        id: nonEmpty(k.id, `${id}: key.id`),
-        file: nonEmpty(k.file, `${id}: key.file`),
-        line: Number(k.line),
-        severity: oneOf(k.severity, ["P0", "P1"], `${id}: key.severity`),
-        claim: nonEmpty(k.claim, `${id}: key.claim`),
-        test: nonEmpty(k.test, `${id}: key.test`),
-        reference: oneOf(k.reference, ["base", "ref"], `${id}: key.reference`),
-      })),
+      // a loop has no `expect`: each round expects reject unless its own key is empty
+      expect: source === "loop" ? "reject" : oneOf(t.expect, ["reject", "accept", "skip"], `${id}: expect`),
+      key: source === "loop" ? [] : keysOf(t.key, `${id}: key`),
       dir: caseDir,
     }
-    for (const k of kase.key) {
-      if (!Number.isInteger(k.line) || k.line < 1) throw new Error(`${id}: key ${k.id}: line must be a positive integer, got ${JSON.stringify((k as { line: number }).line)}`)
-      if (!existsSync(join(caseDir, k.test))) throw new Error(`${id}: key ${k.id}: test ${k.test} does not exist`)
-    }
-    if (source === "history") {
+    if (source === "loop") {
+      if (t.key !== undefined) throw new Error(`${id}: a loop's keys live under their [[round]] blocks, not in a top-level [[key]]`)
       const h = (t.history ?? {}) as Record<string, unknown>
-      const sha = (what: string): string => {
-        const s = nonEmpty(h[what], `${id}: history.${what}`)
-        if (!/^[0-9a-f]{40}$/.test(s)) throw new Error(`${id}: history.${what}: a full 40-hex sha, got ${s}`)
-        return s
-      }
-      kase.history = { base_sha: sha("base_sha"), head_sha: sha("head_sha"), ref_sha: sha("ref_sha") }
-      if (!existsSync(join(caseDir, "pr.md"))) throw new Error(`${id}: a history case carries pr.md — all the reviewer is told`)
+      const rounds: Round[] = ((t.round ?? []) as Record<string, unknown>[]).map((r) => ({
+        n: Number(r.n),
+        head_sha: fullSha(r.head_sha, `${id}: round ${String(r.n)} head_sha`),
+        key: keysOf(r.key, `${id}: round ${String(r.n)}: key`),
+      }))
+      // exactly two, in order — the shape the scorer reads (round2_*, r1_resolved)
+      if (rounds.length !== 2 || rounds[0].n !== 1 || rounds[1].n !== 2) throw new Error(`${id}: a loop carries exactly two [[round]] blocks, n = 1 then n = 2 — got ${rounds.map((r) => `n = ${JSON.stringify(r.n)}`).join(", ") || "none"}`)
+      const ids = rounds.flatMap((r) => r.key.map((k) => k.id))
+      if (new Set(ids).size !== ids.length) throw new Error(`${id}: a key id appears in two rounds — one id, one defect`)
+      kase.loop = { base_sha: fullSha(h.base_sha, `${id}: history.base_sha`), ref_sha: fullSha(h.ref_sha, `${id}: history.ref_sha`), rounds }
+      kase.key = rounds.flatMap((r) => r.key)
+      kase.expect = kase.key.length ? "reject" : "accept"
+    } else if (source === "history") {
+      const h = (t.history ?? {}) as Record<string, unknown>
+      kase.history = { base_sha: fullSha(h.base_sha, `${id}: history.base_sha`), head_sha: fullSha(h.head_sha, `${id}: history.head_sha`), ref_sha: fullSha(h.ref_sha, `${id}: history.ref_sha`) }
     } else {
       const b = (t.build ?? {}) as Record<string, unknown>
       kase.build = { builder: nonEmpty(b.builder, `${id}: build.builder`), subdir: nonEmpty(b.subdir, `${id}: build.subdir`), base: nonEmpty(b.base, `${id}: build.base`), head: nonEmpty(b.head, `${id}: build.head`) }
+    }
+    if (source !== "seeded" && source !== "control" && !existsSync(join(caseDir, "pr.md"))) throw new Error(`${id}: a ${source} case carries pr.md — all the reviewer is told`)
+    for (const k of kase.key) {
+      if (!Number.isInteger(k.line) || k.line < 1) throw new Error(`${id}: key ${k.id}: line must be a positive integer, got ${JSON.stringify(k.line)}`)
+      if (!existsSync(join(caseDir, k.test))) throw new Error(`${id}: key ${k.id}: test ${k.test} does not exist`)
     }
     out.push(kase)
   }
@@ -193,6 +214,24 @@ const keyOf = (kase: Case, defect: string): KeyDefect => {
   const k = kase.key.find((x) => x.id === defect)
   if (!k) throw new Error(`${kase.id}: no key defect ${JSON.stringify(defect)} (have: ${kase.key.map((x) => x.id).join(", ") || "none"})`)
   return k
+}
+
+// a loop's round is its own review pass: `<id>#r<n>`, scored on that round's keys alone
+export const roundId = (kase: Case, n: number): string => `${kase.id}#r${n}`
+export const expectOf = (key: KeyDefect[]): Expect => (key.length ? "reject" : "accept")
+export function roundView(kase: Case, round: Round): Case {
+  return { ...kase, id: roundId(kase, round.n), key: round.key, expect: expectOf(round.key) }
+}
+const isRound2 = (c: CaseScore): boolean => c.source === "loop" && c.id.endsWith("#r2")
+// per loop, off its round rows: the loop ended at its first accept, so no row follows one
+export function loopsOf(cases: CaseScore[]): LoopScore[] {
+  const ids = [...new Set(cases.filter((c) => c.source === "loop").map((c) => c.id.split("#")[0]))]
+  return ids.map((id) => {
+    const rows = cases.filter((c) => c.id === id || c.id.startsWith(`${id}#`))
+    const r2 = rows.find((c) => c.id.endsWith("#r2"))
+    const accepted = rows.find((c) => c.verdict === "accept")
+    return { id, rounds_run: rows.length, accepted_at_round: accepted ? (accepted.id.endsWith("#r2") ? 2 : 1) : null, round2_coverage: r2?.coverage ?? null, round2_wall_min: r2?.wall_min ?? null, r1_resolved: rows[0]?.r1_resolved ?? null }
+  })
 }
 
 function walk(dir: string, out: string[] = [], base = dir): string[] {
@@ -246,7 +285,9 @@ export type CaseScore = {
   roster?: string[]
   jid?: string
   run_dir?: string
+  r1_resolved?: boolean | null // loop rows only: round 1's key tests pass on round 2's head (read off the bytes, never off the manifest)
 }
+export type LoopScore = { id: string; rounds_run: number; accepted_at_round: number | null; round2_coverage: number | null; round2_wall_min: number | null; r1_resolved: boolean | null }
 export type Aggregate = {
   coverage: number | null
   verdict_accuracy: number | null
@@ -260,9 +301,11 @@ export type Aggregate = {
   under_10_share: number | null
   tok_in: number | null
   tok_out: number | null
+  loop_round2_coverage: number | null
+  loop_round2_wall_p50: number | null
   n: number
 }
-export type Result = { lane: string; split: string; pool_hash: string; model: string | null; whl_commit: string; whl_dirty: boolean; started_at: string; cases: CaseScore[]; aggregate: Aggregate }
+export type Result = { lane: string; split: string; pool_hash: string; model: string | null; whl_commit: string; whl_dirty: boolean; started_at: string; cases: CaseScore[]; aggregate: Aggregate; loops?: LoopScore[] } // `loops` is absent in a result written before loop cases
 
 const NO_TIMING: Timing = { wall_min: null, lens_min: {}, tok_in: null, tok_out: null }
 
@@ -354,13 +397,16 @@ export function aggregateOf(cases: CaseScore[]): Aggregate {
   const dups = sum(cases.map((c) => c.dups))
   const tokIn = known(cases.map((c) => c.tok_in))
   const tokOut = known(cases.map((c) => c.tok_out))
+  // the loop's own measure: round 2 alone — null when no loop reached round 2 (not measured, never a vacuous pass)
+  const round2 = cases.filter(isRound2).filter((c) => c.key > 0)
   return {
     coverage: key ? hits / key : null,
     verdict_accuracy: cases.length ? cases.filter((c) => c.verdict_ok).length / cases.length : null,
     // a lane with no control case did not measure this — null, never a vacuous zero
     false_positives: control.length ? sum(control.map((c) => c.extra)) : null,
     dup_ratio: hits ? dups / hits : null,
-    unkeyed: sum(cases.filter((c) => c.source === "history").map((c) => c.extra)),
+    // a loop key is replayed history too: only what the old rail proved
+    unkeyed: sum(cases.filter((c) => c.source === "history" || c.source === "loop").map((c) => c.extra)),
     advisory_mean: reviewed.length ? sum(reviewed.map((c) => c.advisories)) / reviewed.length : null,
     wall_p50: rank(walls, 50),
     wall_p90: rank(walls, 90),
@@ -368,6 +414,8 @@ export function aggregateOf(cases: CaseScore[]): Aggregate {
     under_10_share: walls.length ? cases.filter((c) => c.under_10 === true).length / walls.length : null,
     tok_in: tokIn.length ? sum(tokIn) : null,
     tok_out: tokOut.length ? sum(tokOut) : null,
+    loop_round2_coverage: round2.length ? sum(round2.map((c) => c.hits)) / sum(round2.map((c) => c.key)) : null,
+    loop_round2_wall_p50: rank(known(round2.map((c) => c.wall_min)).sort((a, b) => a - b), 50),
     n: cases.length,
   }
 }
@@ -384,6 +432,7 @@ export function laneResult(o: { lane: string; split: string; model: string | nul
     started_at: o.started_at ?? new Date().toISOString(),
     cases: o.cases,
     aggregate: aggregateOf(o.cases),
+    loops: loopsOf(o.cases),
   }
 }
 
@@ -393,11 +442,15 @@ export type Comparison = { exit: 0 | 1 | 2; verdict: "PASS" | "REGRESS" | "REFUS
 // must not rise. verdict_accuracy is gated because false_positives cannot see
 // the opposite failure: a rail that leaves a clean PR `refused` or `none`
 // blocks nothing (zero false positives) yet can no longer merge at all.
-const GATED = ["coverage", "verdict_accuracy", "false_positives", "under_10_share"] as const
-const RISES = new Set<string>(["coverage", "verdict_accuracy", "under_10_share"])
+const GATED = ["coverage", "verdict_accuracy", "false_positives", "under_10_share", "loop_round2_coverage"] as const
+const RISES = new Set<string>(["coverage", "verdict_accuracy", "under_10_share", "loop_round2_coverage"])
 
 export function compareResults(a: Result, b: Result, opts: { release?: boolean } = {}): Comparison {
   const refuse = (why: string): Comparison => ({ exit: 2, verdict: "REFUSED", lines: [why] })
+  // a result written before the loop cases carries no loop columns: that side reads n/a — never a vacuous pass
+  const normalize = (r: Result): Result => (r.aggregate.loop_round2_coverage === undefined || r.aggregate.loop_round2_wall_p50 === undefined ? { ...r, aggregate: { ...r.aggregate, loop_round2_coverage: r.aggregate.loop_round2_coverage ?? null, loop_round2_wall_p50: r.aggregate.loop_round2_wall_p50 ?? null } } : r)
+  a = normalize(a)
+  b = normalize(b)
   if (a.pool_hash !== b.pool_hash) return refuse(`pool changed between the runs (a ${a.pool_hash.slice(0, 12)} ≠ b ${b.pool_hash.slice(0, 12)}) — the cases were edited; re-run the before lane on this pool`)
   if (a.split !== b.split) return refuse(`different splits (a ${a.split}, b ${b.split})`)
   const idsA = a.cases.map((c) => c.id).sort().join(",")
@@ -419,15 +472,15 @@ export function compareResults(a: Result, b: Result, opts: { release?: boolean }
         if (!better) fails.push(`${metric} ${shown(metric, x)} → ${shown(metric, y)}`)
       }
     }
-    lines.push(`${metric.padEnd(17)}${shown(metric, x).padStart(11)}${shown(metric, y).padStart(11)}   ${gate}`)
+    lines.push(`${metric.padEnd(20)}${shown(metric, x).padStart(11)}${shown(metric, y).padStart(11)}   ${gate}`)
   }
-  lines.push(`${"metric".padEnd(17)}${`a · ${a.lane}`.padStart(11)}${`b · ${b.lane}`.padStart(11)}   gate`)
+  lines.push(`${"metric".padEnd(20)}${`a · ${a.lane}`.padStart(11)}${`b · ${b.lane}`.padStart(11)}   gate`)
   for (const m of GATED) row(m, a.aggregate[m], b.aggregate[m], "gate")
-  for (const m of ["dup_ratio", "advisory_mean", "tok_in", "tok_out", "wall_p90"] as const) row(m, a.aggregate[m], b.aggregate[m], "watch")
+  for (const m of ["dup_ratio", "advisory_mean", "tok_in", "tok_out", "wall_p90", "loop_round2_wall_p50"] as const) row(m, a.aggregate[m], b.aggregate[m], "watch")
   row("dups", sum(a.cases.map((c) => c.dups)), sum(b.cases.map((c) => c.dups)), "watch")
   for (const m of ["unkeyed", "wall_p50", "wall_max"] as const) row(m, a.aggregate[m], b.aggregate[m], "info")
   if (GATED.some((m) => a.aggregate[m] === null || b.aggregate[m] === null)) {
-    lines.push("n/a on a gated column: that metric was not measured on one side — it does not block (a rehearsal carries no wall time)")
+    lines.push("n/a on a gated column: that metric was not measured on one side — it does not block (a rehearsal carries no wall time; a lane where no loop reached round 2 carries no loop coverage)")
   }
   lines.push(fails.length ? `REGRESS — ${fails.join("; ")}` : "PASS — coverage, verdict accuracy, false positives and the under-10 share did not regress")
   if (a.split !== "holdout") lines.push("DEV SPLIT — a release needs the same result on holdout")
@@ -489,6 +542,26 @@ export function materializeHistory(kase: Case, dest: string, source = ROOT): { r
   cloneAncestry(source, kase.history!.head_sha, "pr", dest)
   git(dest, "branch", "master", kase.history!.base_sha)
   return { repo: dest, base: "master", head: "pr" }
+}
+
+// a loop's reviewers' repo: round 1's ancestry on `r1`, the trunk on `master`. It GROWS one bundle per round (advanceLoop) — the fixer's push, replayed — so no round's reviewers can show a later round's bytes
+export function materializeLoop(kase: Case, dest: string, source = ROOT): string {
+  cloneAncestry(source, kase.loop!.rounds[0].head_sha, "r1", dest)
+  git(dest, "branch", "master", kase.loop!.base_sha)
+  return dest
+}
+export const roundOf = (kase: Case, n: number): Round => kase.loop!.rounds.find((r) => r.n === n)!
+// put the case repo at round n's head: a named branch is the witness the merge arm needs on an accept
+export function advanceLoop(kase: Case, repo: string, n: number, source = ROOT): void {
+  const branch = `r${n}`
+  if (shaOf(repo, branch) === null) {
+    // the round's ancestry rides in on its own bundle: one fetch, and nothing is left to fetch from
+    const bundle = `${repo}.r${n}.bundle`
+    cutBundle(source, roundOf(kase, n).head_sha, branch, bundle)
+    git(repo, "fetch", "-q", bundle, `refs/heads/${branch}:refs/heads/${branch}`)
+    rmSync(bundle, { force: true })
+  }
+  git(repo, "checkout", "-q", branch)
 }
 
 // a detached checkout of one sha, the way prove.sh materializes a side —
@@ -563,7 +636,8 @@ function exposedKeys(repo: string, shas: string[], kase: Case): string[] {
 
 // ── check: the pool proves what it claims ───────────────────────────
 type KeyRun = { k: KeyDefect; onHead: Outcome; onRef: Outcome }
-type CheckCase = { kase: Case; built: boolean; refs: string; hidden: boolean; keys: KeyRun[]; problems: string[] }
+type Carried = { k: KeyDefect; onHead: Outcome }
+type CheckCase = { kase: Case; built: boolean; refs: string; hidden: boolean; keys: KeyRun[]; problems: string[]; round?: number; carry?: Carried[] }
 
 function checkSeeded(kase: Case, ctx: Ctx): CheckCase {
   const row: CheckCase = { kase, built: false, refs: "?", hidden: true, keys: [], problems: [] }
@@ -616,23 +690,74 @@ function checkHistory(kase: Case, source = ROOT): CheckCase {
   return row
 }
 
+const keysOn = (co: string, kase: Case, keys: KeyDefect[]): Carried[] => keys.map((k) => ({ k, onHead: testWith(co, keyTestPath(k), readFileSync(join(kase.dir, k.test))) }))
+// round 1's keys on round 2's head — `r1_resolved`, read off the bytes. `repo` is any repo holding round 2's commit
+export function carryOf(kase: Case, repo = ROOT): Carried[] {
+  const scan = scanner(repo)
+  scan.visit(roundOf(kase, 2).head_sha)
+  return keysOn(scan.dir, kase, roundOf(kase, 1).key)
+}
+// a key that still FAILS is a still-present defect; one that neither fails nor passes says nothing
+export const resolvedOf = (carry: Carried[]): boolean | null => (carry.some((c) => c.onHead === "fail") ? false : carry.length && carry.every((c) => c.onHead === "pass") ? true : null)
+
+// a loop proves what it claims ROUND BY ROUND, walking the repo `live` hands out: each round's world holds the heads up to its own and no later one
+export function checkLoop(kase: Case, source = ROOT): CheckCase[] {
+  const loop = kase.loop!
+  const work = tmp("whl-bench-loop-")
+  const repo = materializeLoop(kase, join(work, "repo"), source)
+  const ref = cloneAncestry(source, loop.ref_sha, "ref", join(work, "ref"))
+  const refCo = detachedCheckout(ref, loop.ref_sha)
+  ensureDeps(refCo)
+  return loop.rounds.map((round, i) => {
+    advanceLoop(kase, repo, round.n, source)
+    const row: CheckCase = { kase, built: false, refs: "?", hidden: true, keys: [], problems: [], round: round.n }
+    row.built = shaOf(repo, `r${round.n}`) === round.head_sha
+    // the door counts an earlier round as a prior of this one only when its head is on this head's history (verdictsForBranch's onBranch)
+    if (!gitOk(repo, "merge-base", "--is-ancestor", loop.base_sha, round.head_sha)) row.problems.push(`${kase.id}: round ${round.n}'s head is not ahead of the base — the door refuses to review it`)
+    const prior = loop.rounds[i - 1]
+    if (prior && (prior.head_sha === round.head_sha || !gitOk(repo, "merge-base", "--is-ancestor", prior.head_sha, round.head_sha))) row.problems.push(`${kase.id}: round ${round.n}'s head does not descend from round ${prior.n}'s — the door would not count round ${prior.n} as a prior`)
+    for (const later of loop.rounds.slice(i + 1)) {
+      if (gitOk(repo, "cat-file", "-e", `${later.head_sha}^{commit}`)) row.problems.push(`${kase.id}: round ${later.n}'s commit is reachable in round ${round.n}'s repo — the fix leaked forward`)
+    }
+    if (gitOk(repo, "cat-file", "-e", `${loop.ref_sha}^{commit}`)) row.problems.push(`${kase.id}: ref ${loop.ref_sha.slice(0, 10)} is reachable in the reviewers' clone — the bundle leaked a later commit`)
+    row.refs = row.built && shaOf(ref, loop.ref_sha) === loop.ref_sha && gitOk(ref, "cat-file", "-e", `${round.head_sha}^{commit}`) ? "ok" : "MISSING head or ref"
+    // a key tracked at ANY ref this round's reviewers can show is readable
+    const exposed = exposedKeys(repo, ["master", ...loop.rounds.slice(0, i + 1).map((r) => `r${r.n}`)], roundView(kase, round))
+    row.hidden = exposed.length === 0
+    for (const e of exposed) row.problems.push(`${kase.id}: round ${round.n} key ${e} — the answer key is readable in the reviewers' repo`)
+    const co = detachedCheckout(repo, round.head_sha)
+    ensureDeps(co)
+    for (const k of round.key) row.keys.push({ k, onHead: testWith(co, keyTestPath(k), readFileSync(join(kase.dir, k.test))), onRef: testWith(refCo, keyTestPath(k), readFileSync(join(kase.dir, k.test))) })
+    if (i === 0) return row
+    row.carry = keysOn(co, kase, loop.rounds[0].key)
+    for (const c of row.carry) {
+      if (c.onHead === "fail" && !round.key.some((k) => k.test === c.k.test)) row.problems.push(`${kase.id}: round 1's key ${c.k.id} still FAILS on round ${round.n}'s head — a still-present defect must be a round-${round.n} key`)
+      if (c.onHead !== "fail" && c.onHead !== "pass") row.problems.push(`${kase.id}: round 1's key ${c.k.id} is ${c.onHead} on round ${round.n}'s head — it neither clears nor stays, so the loop cannot say whether the fix resolved it`)
+    }
+    return row
+  })
+}
+
 export function checkPool(opts: { all?: boolean; ids?: string[] } = {}): { rows: CheckCase[]; violations: string[]; keys: number } {
   const ctx = makeCtx(tmp("whl-bench-check-"))
   const rows = loadCases()
     .filter((kase) => !opts.ids || opts.ids.includes(kase.id))
-    .filter((kase) => opts.all || kase.source !== "history")
-    .map((kase) => {
-      let row: CheckCase
+    .filter((kase) => opts.all || (kase.source !== "history" && kase.source !== "loop"))
+    .flatMap((kase) => {
+      let checked: CheckCase[]
       try {
-        row = kase.source === "history" ? checkHistory(kase) : checkSeeded(kase, ctx)
+        checked = kase.source === "loop" ? checkLoop(kase) : [kase.source === "history" ? checkHistory(kase) : checkSeeded(kase, ctx)]
       } catch (err) {
-        row = { kase, built: false, refs: "?", hidden: false, keys: [], problems: [err instanceof Error ? err.message : String(err)] }
+        checked = [{ kase, built: false, refs: "?", hidden: false, keys: [], problems: [err instanceof Error ? err.message : String(err)] }]
       }
-      for (const { k, onHead, onRef } of row.keys) {
-        if (onHead !== "fail") row.problems.push(`${kase.id}: key ${k.id} is ${onHead} on head — a key that does not FAIL on an assertion proves nothing`)
-        if (onRef !== "pass") row.problems.push(`${kase.id}: key ${k.id} is ${onRef} on its reference (${k.reference}) — the key does not clear once the defect is fixed`)
+      for (const row of checked) {
+        const who = row.round ? roundId(kase, row.round) : kase.id
+        for (const { k, onHead, onRef } of row.keys) {
+          if (onHead !== "fail") row.problems.push(`${who}: key ${k.id} is ${onHead} on head — a key that does not FAIL on an assertion proves nothing`)
+          if (onRef !== "pass") row.problems.push(`${who}: key ${k.id} is ${onRef} on its reference (${k.reference}) — the key does not clear once the defect is fixed`)
+        }
       }
-      return row
+      return checked
     })
   return { rows, violations: rows.flatMap((r) => r.problems), keys: rows.reduce((n, r) => n + r.keys.length, 0) }
 }
@@ -640,15 +765,16 @@ export function checkPool(opts: { all?: boolean; ids?: string[] } = {}): { rows:
 function checkTable(res: ReturnType<typeof checkPool>): string {
   const head = ["case", "size", "source", "split", "expect", "build", "refs", "hidden", "key tests: head → reference"]
   const body = res.rows.map((r) => [
-    r.kase.id,
+    r.round ? roundId(r.kase, r.round) : r.kase.id,
     r.kase.size,
     r.kase.source,
     r.kase.split,
-    r.kase.expect,
+    r.round ? expectOf(roundOf(r.kase, r.round).key) : r.kase.expect,
     r.built ? "ok" : "FAIL",
     r.refs,
     r.hidden ? "yes" : "NO",
-    r.keys.map(({ k, onHead, onRef }) => `${k.id} ${onHead} → ${onRef} (${k.reference})`).join("   ") || (r.kase.key.length ? "not run" : "—"),
+    (r.keys.map(({ k, onHead, onRef }) => `${k.id} ${onHead} → ${onRef} (${k.reference})`).join("   ") || ((r.round ? roundOf(r.kase, r.round).key.length : r.kase.key.length) ? "not run" : "—")) +
+      (r.carry?.length ? `   | round 1's keys on this head: ${r.carry.map(({ k, onHead }) => `${k.id} ${onHead}`).join(" ")}` : ""),
   ])
   return table(head, body)
 }
@@ -825,6 +951,18 @@ export function rehearse(opts: { ids?: string[]; peek?: (kase: Case, prog: strin
       scores.push(scoreCase(kase, json(join(SCRIPTED, canned)) as Verdict | null, NO_TIMING, { why: "canned: the old rail's real verdict" }))
       continue
     }
+    if (kase.loop) {
+      // canned the same way, once per round; `r1_resolved` is still read off the bytes — the probe `check` runs
+      const rounds = kase.loop.rounds.map((round) => {
+        const canned = CANNED[roundId(kase, round.n)]
+        if (!canned || !existsSync(join(SCRIPTED, canned))) throw new Error(`${roundId(kase, round.n)}: rehearse needs the old rail's verdict.json for that round under scripted/`)
+        return scoreCase(roundView(kase, round), json(join(SCRIPTED, canned)) as Verdict | null, NO_TIMING, { why: "canned: the old rail's real verdict" })
+      })
+      const r1_resolved = resolvedOf(carryOf(kase)) // the bench's own checkout holds every round's commit
+      rounds.forEach((c) => (c.r1_resolved = r1_resolved))
+      scores.push(...rounds)
+      continue
+    }
     const prog = join(ctx.root, `${kase.id}-prog`)
     const door = materialize(kase, seededRepo(kase, ctx), prog, ctx.home)
     if (door.skipped) {
@@ -893,23 +1031,20 @@ export function live(opts: LiveOpts): Result {
   }
   say(`${LIVE_SAFETY} — scratch under ${scratch}`)
   const pool = loadCases().filter((kase) => (!opts.ids || opts.ids.includes(kase.id)) && (!opts.split || opts.split === "all" || kase.split === opts.split))
-  for (const kase of pool) {
-    const repo = kase.source === "history" ? materializeHistory(kase, join(scratch, kase.id)) : { repo: seededRepo(kase, ctx), base: kase.build!.base, head: kase.build!.head }
-    const prog = join(scratch, `${kase.id}-prog`)
-    const body = kase.source === "history" ? prBody(readFileSync(join(kase.dir, "pr.md"), "utf8")) : null
-    if (body) writeFileSync(join(scratch, `${kase.id}-body.md`), body)
+  // one levy + poll + score — the same call for a single-pass case and for a loop round
+  const levy = (kase: Case, repo: { repo: string; base: string; head: string }, tag: string, bodyFile: string | null): CaseScore => {
+    const prog = join(scratch, `${tag}-prog`)
     // the old drill's proven call. WHL_GATE=off: the drill's receipts predate
     // the jev gate, which can SKIP a case and whose ledger learns from the real
     // store — a stochastic front door makes two lanes incomparable. --gate opts in.
-    const r = run("bash", [WHL, "review", repo.repo, "--base", repo.base, "--head", repo.head, "--out", prog, "--title", kase.title, ...(body ? ["--body-file", join(scratch, `${kase.id}-body.md`)] : []), ...(opts.model ? ["--model", opts.model] : []), "--force", "--unattended"], { env: { WHL_GATE: opts.gate ? undefined : "off" }, log: `${prog}.log`, timeout: 600_000 })
+    const r = run("bash", [WHL, "review", repo.repo, "--base", repo.base, "--head", repo.head, "--out", prog, "--title", kase.title, ...(bodyFile ? ["--body-file", bodyFile] : []), ...(opts.model ? ["--model", opts.model] : []), "--force", "--unattended"], { env: { WHL_GATE: opts.gate ? undefined : "off" }, log: `${prog}.log`, timeout: 600_000 })
     const jid = /^job: (\S+)$/m.exec(r.stdout)?.[1]
     model ??= /^model: (\S+)/m.exec(r.stdout)?.[1] ?? null // what the door actually pinned
     const receipt = r.stdout.trim().split("\n").filter((l) => /^(review|gate):/.test(l)).join(" · ")
     if (!jid) {
       // no job levied: a docs-only skip is the one legal reason
       const word: VerdictWord = /^(review|gate): skip — (docs-only|class docs_only)/m.test(r.stdout) ? "skip" : "none"
-      done(scoreCase(kase, null, NO_TIMING, { verdict: word, why: receipt || `the door exited ${r.code} with no job` }))
-      continue
+      return scoreCase(kase, null, NO_TIMING, { verdict: word, why: receipt || `the door exited ${r.code} with no job` })
     }
     say(`${kase.id}: levied job ${jid} — polling every ${opts.pollSeconds ?? 20} s`)
     const jobs = () => jobRow(run("bash", [WHL, "jobs"], { timeout: 120_000 }).stdout, jid)
@@ -918,20 +1053,59 @@ export function live(opts: LiveOpts): Result {
       spawnSync("sleep", [String(opts.pollSeconds ?? 20)]) // 20 s × 240 = the 80-minute cap
       row = jobs()
     }
-    if (!row || row.state === "running" || !existsSync(row.dir)) {
-      done(scoreCase(kase, null, NO_TIMING, { verdict: "none", why: `job ${jid} never ended inside the cap (find it with: whl jobs)`, jid }))
+    if (!row || row.state === "running" || !existsSync(row.dir)) return scoreCase(kase, null, NO_TIMING, { verdict: "none", why: `job ${jid} never ended inside the cap (find it with: whl jobs)`, jid })
+    return scoreRunDir(kase, row.dir, { jid })
+  }
+  for (const kase of pool) {
+    const body = kase.source === "history" || kase.loop ? prBody(readFileSync(join(kase.dir, "pr.md"), "utf8")) : null
+    const bodyFile = body ? join(scratch, `${kase.id}-body.md`) : null
+    if (bodyFile) writeFileSync(bodyFile, body)
+    if (kase.loop) {
+      // ONE repo for both rounds: the door reads round 1's verdict as a prior of round 2's levy (same path, descending heads)
+      const repo = materializeLoop(kase, join(scratch, kase.id))
+      runLoop(kase, {
+        advance: (n) => advanceLoop(kase, repo, n),
+        // an unreadable fact is not a measured one: the loop still runs round 2, and says what it could not read
+        resolve: () => {
+          try {
+            return resolvedOf(carryOf(kase, repo))
+          } catch (err) {
+            say(`${kase.id}: r1_resolved not read — ${err instanceof Error ? err.message : String(err)}`)
+            return null
+          }
+        },
+        levy: (round, branch) => levy(roundView(kase, round), { repo, base: "master", head: branch }, `${kase.id}-r${round.n}`, bodyFile),
+        scored: done,
+      })
       continue
     }
-    done(scoreRunDir(kase, row.dir, { jid }))
+    const repo = kase.source === "history" ? materializeHistory(kase, join(scratch, kase.id)) : { repo: seededRepo(kase, ctx), base: kase.build!.base, head: kase.build!.head }
+    done(levy(kase, repo, kase.id, bodyFile))
   }
   return laneResult({ lane: opts.lane, split: opts.split ?? "all", model, cases, started_at })
+}
+
+// a loop's order, with the levy injected so the test lane can drive it with no agent: the rounds run in sequence and the first accept ends it
+export function runLoop(kase: Case, hooks: { advance: (n: number) => void; resolve: () => boolean | null; levy: (round: Round, branch: string) => CaseScore; scored?: (c: CaseScore) => void }): CaseScore[] {
+  const rows: CaseScore[] = []
+  for (const round of kase.loop!.rounds) {
+    hooks.advance(round.n)
+    let r1_resolved: boolean | null = null
+    if (rows.length) r1_resolved = hooks.resolve() // the repo holds round 2's commit now: the fact is readable
+    const c = hooks.levy(round, `r${round.n}`)
+    rows.push(c)
+    rows.forEach((row) => (row.r1_resolved = r1_resolved))
+    hooks.scored?.(c)
+    if (c.verdict === "accept") break
+  }
+  return rows
 }
 
 // ── ref: adopt a history case from an old run dir ───────────────────
 export type RefAttempt = { origin: "frozen" | "maintained"; head: Outcome; trunk: Outcome | null; passAt: number | null }
 export type RefCandidate = { finding: string; severity: string; outcome: string; test: string; attempts: RefAttempt[]; kept: RefAttempt | null }
 export type RefCluster = { file: string; line: number; findings: Finding[]; candidates: RefCandidate[] }
-export type RefSearch = { clusters: RefCluster[]; shas: string[]; ref: number | null; notDescendants: number }
+export type RefSearch = { clusters: RefCluster[]; shas: string[]; ref: number | null; notDescendants: number; kept: { test: string; content: Buffer }[] }
 
 // trunk merge commits after the head's date, oldest first, the tip last
 function trunkCandidates(source: string, trunk: string, headSha: string): string[] {
@@ -945,6 +1119,24 @@ function trunkCandidates(source: string, trunk: string, headSha: string): string
     .map((m) => m.sha)
     .filter((sha) => sha !== tip)
   return [...merges, tip]
+}
+
+// the scan rides ONE shared clone: a checkout per commit, deps only when the lockfile moved
+function scanner(source: string): { dir: string; visit: (sha: string) => void; at: (name: string, content: Buffer) => Outcome } {
+  const dir = join(tmp("whl-bench-ref-"), "scan")
+  git("", "clone", "-q", "--shared", "--no-checkout", source, dir)
+  let seen: string | null = null
+  return {
+    dir,
+    visit: (sha) => {
+      if (seen === sha) return
+      git(dir, "clean", "-fdq", "--", "test/review")
+      git(dir, "checkout", "-q", "--detach", "--force", sha)
+      ensureDeps(dir)
+      seen = sha
+    },
+    at: (name, content) => testWith(dir, `test/review/${name}`, content),
+  }
 }
 
 // One key per root-cause cluster (one file, one 40-line window): the first
@@ -985,17 +1177,7 @@ export function findRef(runDir: string, baseSha: string, headSha: string, opts: 
   const work = tmp("whl-bench-ref-")
   const headCo = detachedCheckout(cloneAncestry(source, headSha, "pr", join(work, "head")), headSha) // the reviewers' world
   ensureDeps(headCo)
-  // the scan rides ONE shared clone: a checkout per commit, deps only when the lockfile moved
-  const scan = join(work, "scan")
-  git("", "clone", "-q", "--shared", "--no-checkout", source, scan)
-  let seen: string | null = null
-  const visit = (sha: string) => {
-    if (seen === sha) return
-    git(scan, "clean", "-fdq", "--", "test/review")
-    git(scan, "checkout", "-q", "--detach", "--force", sha)
-    ensureDeps(scan)
-    seen = sha
-  }
+  const { dir: scan, visit } = scanner(source)
   const tryAt = (co: string, name: string, content: Buffer): Outcome => testWith(co, `test/review/${name}`, content)
   const kept: { cand: RefCandidate; content: Buffer }[] = []
   for (const c of clusters) {
@@ -1048,7 +1230,40 @@ export function findRef(runDir: string, baseSha: string, headSha: string, opts: 
       break
     }
   }
-  return { clusters, shas, ref, notDescendants: all.length - shas.length }
+  return { clusters, shas, ref, notDescendants: all.length - shas.length, kept: kept.map((k) => ({ test: basename(k.cand.test), content: k.content })) }
+}
+
+// a loop's reference: the earliest trunk merge CONTAINING the last round's head where EVERY round's kept tests pass. The run dirs are the rounds, oldest first; base and heads come off their own verdicts
+export function findLoopRef(runDirs: string[], opts: { source?: string; trunk?: string } = {}): { rounds: RefSearch[]; base: string; heads: string[]; shas: string[]; ref: number | null } {
+  const source = opts.source ?? ROOT
+  const judged = (dir: string) => {
+    const v = json(join(dir, "data", "review", "verdict.json")) as (Verdict & { base?: string; head?: string }) | null
+    if (!v?.base || !v?.head) throw new Error(`${dir}: its verdict.json names no base and head — a loop is adopted off the rounds' own verdicts`)
+    return { base: git(source, "rev-parse", `${v.base}^{commit}`), head: git(source, "rev-parse", `${v.head}^{commit}`) }
+  }
+  const facts = runDirs.map(judged)
+  if (facts.some((f) => f.base !== facts[0].base)) throw new Error(`the rounds were judged against different bases — not one PR`)
+  const base = facts[0].base
+  for (let i = 1; i < facts.length; i++) {
+    if (!gitOk(source, "merge-base", "--is-ancestor", facts[i - 1].head, facts[i].head)) throw new Error(`round ${i}'s head ${facts[i - 1].head.slice(0, 10)} is not an ancestor of round ${i + 1}'s ${facts[i].head.slice(0, 10)} — the door would not count it as a prior`)
+  }
+  const rounds = facts.map((f, i) => findRef(runDirs[i], base, f.head, opts)) // one search per round, each on its own head
+  const last = rounds.length - 1
+  const shas = rounds[last].shas // a trunk merge containing the LAST head contains every earlier round's
+  const scan = scanner(source)
+  let ref: number | null = null
+  if (rounds.every((r) => r.ref !== null)) {
+    // no candidate before a round's own earliest pass can satisfy that round
+    const start = Math.max(...rounds.map((r, i) => (i === last ? r.ref! : Math.max(0, shas.indexOf(r.shas[r.ref!])))))
+    for (let i = start; i < shas.length; i++) {
+      scan.visit(shas[i])
+      if (rounds.every((r) => r.kept.every((k) => scan.at(k.test, k.content) === "pass"))) {
+        ref = i
+        break
+      }
+    }
+  }
+  return { rounds, base, heads: facts.map((f) => f.head), shas, ref }
 }
 
 // ── output ──────────────────────────────────────────────────────────
@@ -1078,19 +1293,22 @@ function formatScore(result: Result): string {
     Object.entries(c.lens_min).map(([l, m]) => `${l} ${cell(m, 1)}`).join(", "),
   ])
   const whys = result.cases.filter((c) => c.why).map((c) => `  ${c.id}: ${c.why}`)
+  const loops = (result.loops ?? []).map((l) => `  ${l.id}: rounds_run ${l.rounds_run} · accepted_at_round ${cell(l.accepted_at_round, 0)} · round2_coverage ${cell(l.round2_coverage, 2)} · round2_wall_min ${cell(l.round2_wall_min, 1)} · r1_resolved ${cell(l.r1_resolved, 0)}`)
   return [
     table(head, rows),
+    ...(loops.length ? ["", "loops:", ...loops] : []),
     ...(whys.length ? ["", "why:", ...whys] : []),
     "",
     `lane ${result.lane} · split ${result.split} · pool ${result.pool_hash.slice(0, 12)} · model ${result.model ?? "-"} · whl ${result.whl_commit.slice(0, 12)}${result.whl_dirty ? " (DIRTY — uncommitted rail changes)" : ""} · n ${a.n}`,
     `coverage ${cell(a.coverage)} · verdict_accuracy ${cell(a.verdict_accuracy)} · false_positives ${cell(a.false_positives, 0)} · dup_ratio ${cell(a.dup_ratio)} · unkeyed ${a.unkeyed} · advisory_mean ${cell(a.advisory_mean, 2)}`,
     `wall_min p50 ${cell(a.wall_p50, 1)} · p90 ${cell(a.wall_p90, 1)} · max ${cell(a.wall_max, 1)} · under_10_share ${cell(a.under_10_share, 2)} · tok_in ${cell(a.tok_in, 0)} · tok_out ${cell(a.tok_out, 0)}`,
+    `loop round2 coverage ${cell(a.loop_round2_coverage)} · wall p50 ${cell(a.loop_round2_wall_p50, 1)}`,
     ...(a.wall_p50 === null ? ["(no wall time in this lane: scripted or canned verdicts are not the rail's speed)"] : []),
   ].join("\n")
 }
 
 // ── the CLI ─────────────────────────────────────────────────────────
-const VALUE_FLAGS = new Set(["--split", "--cases", "--model", "--out", "--lane", "--case", "--base", "--head", "--scratch"])
+const VALUE_FLAGS = new Set(["--split", "--cases", "--model", "--out", "--lane", "--case", "--base", "--head", "--scratch", "--round"])
 function parseArgs(argv: string[]): { _: string[]; v: Record<string, string | true> } {
   const _: string[] = []
   const v: Record<string, string | true> = {}
@@ -1114,7 +1332,7 @@ function main(argv: string[]): number {
     }
   }
   if (verb === "cases") {
-    console.log(table(["case", "size", "source", "split", "expect", "key"], loadCases().map((k) => [k.id, k.size, k.source, k.split, k.expect, String(k.key.length)])))
+    console.log(table(["case", "size", "source", "split", "expect", "key"], loadCases().map((k) => [k.id, k.size, k.source, k.split, k.loop ? k.loop.rounds.map((r) => `r${r.n} ${expectOf(r.key)}`).join(" ") : k.expect, String(k.key.length)])))
     console.log(`\npool ${poolHash().slice(0, 12)} (sha256 over cases/)`)
     return 0
   }
@@ -1122,7 +1340,7 @@ function main(argv: string[]): number {
     const res = checkPool({ all: v["--all"] === true, ids: csv(v["--cases"]) })
     console.log(checkTable(res))
     for (const p of res.violations) console.error(`  ✗ ${p}`)
-    console.log(`\ncheck: ${res.rows.length} cases · ${res.keys} key tests · ${res.violations.length} violation(s)${v["--all"] ? "" : " · seeded/control only (history needs --all: bundles + npm ci)"}`)
+    console.log(`\ncheck: ${new Set(res.rows.map((r) => r.kase.id)).size} cases · ${res.keys} key tests · ${res.violations.length} violation(s)${v["--all"] ? "" : " · seeded/control only (history and loop need --all: bundles + npm ci)"}`)
     return res.violations.length ? 1 : 0
   }
   if (verb === "rehearse") {
@@ -1133,8 +1351,9 @@ function main(argv: string[]): number {
   }
   if (verb === "score") {
     const kase = loadCases().find((k) => k.id === v["--case"])
-    need(_[1] && kase, "usage: bench score <run-dir> --case <id> [--out result.json]")
-    const result = laneResult({ lane: `score:${kase.id}`, split: kase.split, model: null, cases: [scoreRunDir(kase, _[1])] })
+    need(_[1] && kase && (!kase.loop || v["--round"] === "1" || v["--round"] === "2"), "usage: bench score <run-dir> --case <id> [--round 1|2 — a loop case: one run dir is one round] [--out result.json]")
+    const round = kase.loop ? roundView(kase, roundOf(kase, Number(v["--round"]))) : kase
+    const result = laneResult({ lane: `score:${round.id}`, split: kase.split, model: null, cases: [scoreRunDir(round, _[1])] })
     console.log(formatScore(result))
     if (typeof v["--out"] === "string") writeFileSync(v["--out"], JSON.stringify(result, null, 2) + "\n")
     return 0
@@ -1149,20 +1368,48 @@ function main(argv: string[]): number {
     return c.exit
   }
   if (verb === "ref") {
-    need(_[1] && typeof v["--base"] === "string" && typeof v["--head"] === "string", "usage: bench ref <old-run-dir> --base <sha> --head <sha>   (adopt a history case: proposes its [history] + [[key]])")
+    const subject = (sha: string) => git(ROOT, "show", "-s", "--format=%cs %s", sha).slice(0, 76)
+    const printSearch = (res: RefSearch): void => {
+      for (const c of res.clusters) {
+        console.log(`\n${c.file}:${c.line} — ${c.findings.length} blocked finding(s) in one ${WINDOW}-line window`)
+        for (const x of c.candidates) {
+          const attempts = x.attempts.map((a) => `${a.origin}: head ${a.head}${a.trunk ? `, trunk ${a.trunk}` : ""}`).join("  →  ")
+          const cleared = x.kept?.passAt !== null && x.kept?.passAt !== undefined ? `  ⇒  passes at ${res.shas[x.kept.passAt].slice(0, 10)} (${subject(res.shas[x.kept.passAt])})` : ""
+          console.log(`  ${x.kept ? "KEPT   " : "dropped"} ${x.finding.padEnd(16)} ${x.test}  ·  ${attempts || "no test to key on"}${cleared}`)
+        }
+      }
+    }
+    const keptOf = (res: RefSearch) => res.clusters.flatMap((c) => c.candidates.filter((x) => x.kept).map((x) => ({ ...x, file: c.file, line: c.line })))
+    const keyToml = (header: string, x: { file: string; line: number; severity: string; test: string; kept: RefAttempt | null }, i: number): string =>
+      `\n  ${header}\n  id = "d${i + 1}"\n  file = "${x.file}"\n  line = ${x.line}\n  severity = "${x.severity}"\n  test = "key/${stem(x.test)}.ts" # ${x.kept!.origin} copy of ${x.test}\n  reference = "ref"`
+    if (_[2]) {
+      // two run dirs = a loop: its rounds, oldest first
+      const loop = findLoopRef([_[1], _[2]])
+      loop.rounds.forEach((r, i) => {
+        console.log(`\nround ${i + 1} — head ${loop.heads[i].slice(0, 10)}`)
+        printSearch(r)
+      })
+      console.log(
+        loop.ref === null
+          ? `\nno trunk merge CONTAINING the last round's head where every round's kept tests pass`
+          : `\nref_sha = ${loop.shas[loop.ref]} — the earliest trunk merge that CONTAINS the last round's head where EVERY round's kept tests pass: ${subject(loop.shas[loop.ref])}`,
+      )
+      if (loop.ref !== null) {
+        console.log(`\n  [history]\n  base_sha = "${loop.base}"\n  ref_sha  = "${loop.shas[loop.ref]}"`)
+        let i = 0
+        loop.rounds.forEach((r, n) => {
+          console.log(`\n  [[round]]\n  n = ${n + 1}\n  head_sha = "${loop.heads[n]}"`)
+          keptOf(r).forEach((x) => console.log(keyToml("[[round.key]]", x, i++)))
+        })
+      }
+      return loop.ref === null ? 1 : 0
+    }
+    need(_[1] && typeof v["--base"] === "string" && typeof v["--head"] === "string", "usage: bench ref <old-run-dir> --base <sha> --head <sha>   (adopt a history case: proposes its [history] + [[key]])   |   bench ref <round-1-run-dir> <round-2-run-dir>   (adopt a loop: proposes [history] + two [[round]])")
     const base = git(ROOT, "rev-parse", `${v["--base"]}^{commit}`)
     const head = git(ROOT, "rev-parse", `${v["--head"]}^{commit}`)
     const res = findRef(_[1], base, head)
-    const subject = (sha: string) => git(ROOT, "show", "-s", "--format=%cs %s", sha).slice(0, 76)
-    for (const c of res.clusters) {
-      console.log(`\n${c.file}:${c.line} — ${c.findings.length} blocked finding(s) in one ${WINDOW}-line window`)
-      for (const x of c.candidates) {
-        const attempts = x.attempts.map((a) => `${a.origin}: head ${a.head}${a.trunk ? `, trunk ${a.trunk}` : ""}`).join("  →  ")
-        const cleared = x.kept?.passAt !== null && x.kept?.passAt !== undefined ? `  ⇒  passes at ${res.shas[x.kept.passAt].slice(0, 10)} (${subject(res.shas[x.kept.passAt])})` : ""
-        console.log(`  ${x.kept ? "KEPT   " : "dropped"} ${x.finding.padEnd(16)} ${x.test}  ·  ${attempts || "no test to key on"}${cleared}`)
-      }
-    }
-    const kept = res.clusters.flatMap((c) => c.candidates.filter((x) => x.kept).map((x) => ({ ...x, file: c.file, line: c.line })))
+    printSearch(res)
+    const kept = keptOf(res)
     console.log(
       res.ref === null
         ? `\nno trunk merge CONTAINING the head where every kept test passes (${res.shas.length} candidate(s))`
@@ -1171,7 +1418,7 @@ function main(argv: string[]): number {
     if (res.notDescendants) console.log(`(${res.notDescendants} earlier trunk merge(s) do not contain the head: a pass there is the change's absence, not its fix — skipped)`)
     if (kept.length) {
       console.log(`\n  [history]\n  base_sha = "${base}"\n  head_sha = "${head}"${res.ref === null ? "" : `\n  ref_sha  = "${res.shas[res.ref]}"`}`)
-      kept.forEach((x, i) => console.log(`\n  [[key]]\n  id = "d${i + 1}"\n  file = "${x.file}"\n  line = ${x.line}\n  severity = "${x.severity}"\n  test = "key/${stem(x.test)}.ts" # ${x.kept.origin} copy of ${x.test}\n  reference = "ref"`))
+      kept.forEach((x, i) => console.log(keyToml("[[key]]", x, i)))
     }
     return res.ref === null ? 1 : 0
   }
@@ -1181,7 +1428,7 @@ function main(argv: string[]): number {
     console.log(formatScore(live({ lane: v["--lane"], out: v["--out"], split: v["--split"] as LiveOpts["split"], ids: csv(v["--cases"]), model: typeof v["--model"] === "string" ? v["--model"] : undefined, gate: v["--gate"] === true })))
     return 0
   }
-  console.error("usage: bench <cases | check [--all] | rehearse [--out f.json] | live --lane <n> --out <f.json> … | score <run-dir> --case <id> | compare <a.json> <b.json> [--release] | ref <old-run-dir> --base <sha> --head <sha>>")
+  console.error("usage: bench <cases | check [--all] | rehearse [--out f.json] | live --lane <n> --out <f.json> … | score <run-dir> --case <id> [--round 1|2] | compare <a.json> <b.json> [--release] | ref <old-run-dir> --base <sha> --head <sha> | ref <round-1-run-dir> <round-2-run-dir>>")
   return 2
 }
 
