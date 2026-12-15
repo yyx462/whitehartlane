@@ -613,6 +613,16 @@ test("merge refuses an accept that still names a carried finding — on both mer
     const c = gate("arm-c", "garbage", `touch ${marker}`)
     assert.notEqual(c.status, 0, "a carried field that is not a list is not an empty one")
     assert.ok(!existsSync(marker))
+    // a NON-EMPTY list refuses whatever its entries: one null or "" entry is
+    // still one carried entry, never "nothing carried" (a plain join says "")
+    for (const [arm, entry] of [
+      ["arm-e", null],
+      ["arm-f", ""],
+    ] as const) {
+      const r = gate(arm, [entry], `touch ${marker}`)
+      assert.notEqual(r.status, 0, `${arm}: INV-4 — carried [${JSON.stringify(entry)}] is one carried entry, not an empty list`)
+      assert.ok(!existsSync(marker), `${arm}: nothing merged`)
+    }
     // control: nothing carried → the same tiling merges
     const d = gate("arm-d", [], `touch ${marker}`)
     assert.equal(d.status, 0, `an accept with nothing carried merges: ${d.stderr}`)
