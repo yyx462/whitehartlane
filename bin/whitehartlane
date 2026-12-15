@@ -23,6 +23,7 @@ import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 /** @typedef {import("../src/store.ts").JobRecord} JobRecord */
 import { linkVerdictSeat, prepareRun, spawnerFromArgs } from "../src/doors/run.ts"
+import { materializeTaskProgram, parseSpawnArgs, waitForJob } from "../src/doors/spawn.ts"
 import { detectTrunk, prepareReview, reviewReceipt } from "../src/doors/review.ts"
 import { gateReceipt, LENSES, runGate, shipConfigOf, gateFeatures, appendLedgerRow, appendRefusalRow, offSwitchDecision } from "../src/doors/review-gate.ts"
 import { ghPrComment, q, resolveCaller, spawnSupervisor, supervisorBrief } from "../src/doors/ship-supervisor.ts"
@@ -267,7 +268,13 @@ async function main() {
     }
     console.log(`whitehartlane — the door
 
-  run <folder> [--from <tool>:<sid>]   commission a spur (the levy walks away)
+  spawn --agent <kind> --task <prompt|@file> [--cwd <dir>] [--wait|--from <tool>:<sid>]
+                                       spawn any supported agent on a bounded
+                                       task (opencode, pi, claude, codex,
+                                       gemini, agy, cursor, mock)
+  run <folder> [--from <tool>:<sid>|--wait]
+                                       commission a spur (the levy walks away
+                                       or --wait blocks on wake.json)
   review <repo> [--base <ref>] [--head <ref>] [--trace-dir <dir>]
                                        materialize + levy the adversarial
                                        pre-merge review (PR→merge gap:
@@ -328,9 +335,138 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     return
   }
 
+  if (cmd === "spawn") {
+    const args = process.argv.slice(3)
+    if (args.includes("--help") || args.includes("-h")) {
+      console.log(`whitehartlane spawn — spawn any supported agent on a bounded task
+
+usage:
+  whl spawn --agent <kind> --task <prompt|@file> [options]
+
+required:
+  --agent <kind>            worker agent kind (opencode, pi, claude, codex, gemini, agy, cursor, mock)
+  --task <prompt|@file>     inline task prompt, or @path/to/prompt.md
+  one wake consumer:
+    --wait                  block until wake.json lands (for any agent's tracked background shell)
+    --from <tool>:<sid>     async levy wake (classic herdr/opencode levy)
+    --unattended            explicit fire-and-forget
+
+optional:
+  --cwd <dir>               target workspace (default: cwd; added to roots.txt)
+  --name <slug>             task/spur label
+  --model <provider/model>  model pin
+  --deliverable <file>      deliverable filename in unit dir (default: result.md)
+  --timeout <dur>           deadline (e.g. 15m, 900s, 2h)
+  --root <dir>              extra allowed root (repeatable)
+  --pane <pane-id>          explicit herdr pane id (with --from)
+  --verbose                 stream verbose rail logs
+  --json                    emit machine-readable JSON`)
+      return
+    }
+    const parsed = parseSpawnArgs(args)
+    if (!parsed.ok) {
+      console.error(parsed.why)
+      process.exitCode = 2
+      return
+    }
+    const spec = parsed.value
+    const mat = materializeTaskProgram({
+      agent: spec.agent,
+      task: spec.task,
+      cwd: spec.cwd,
+      name: spec.name,
+      model: spec.model,
+      deliverable: spec.deliverable,
+      deadlineS: spec.deadlineS,
+      extraRoots: spec.extraRoots,
+    })
+    const ready = prepareRun(mat.dir)
+    if (!ready.ok) {
+      console.error(`spawn: ${ready.why}`)
+      process.exitCode = ready.code
+      return
+    }
+    const effectiveSpawner =
+      spec.spawner ??
+      (spec.wait
+        ? { tool: "wait", session_id: `pid-${process.pid}`, since: new Date().toISOString() }
+        : null)
+    if (effectiveSpawner) {
+      ready.job.spawner = effectiveSpawner
+      saveJob(ready.job)
+    }
+    const spawned = spawnRunner(ready.job, import.meta.dirname, {
+      extraEnv: spec.verbose ? { AGENTIC_OS_VERBOSE: "1" } : undefined,
+    })
+    if (!spawned.ok) {
+      abortJob(ready.job, spawned.why, 0, "cli")
+      console.error(`spawn: ${spawned.why}`)
+      process.exitCode = 1
+      return
+    }
+    if (!spec.wait) {
+      if (spec.json) {
+        console.log(
+          JSON.stringify({
+            job: ready.job.id,
+            agent: spec.agent,
+            program: mat.dir,
+            log: ready.log,
+            trace: ready.trace,
+            deliverable: spec.deliverable,
+          }),
+        )
+      } else {
+        console.log(`job: ${ready.job.id}`)
+        console.log(`agent: ${spec.agent}`)
+        console.log(`program: ${mat.dir}`)
+        for (const w of ready.warnings) console.error(`warning: ${w}`)
+        console.log(`log: ${ready.log}`)
+        console.log(`trace: ${ready.trace}`)
+      }
+      return
+    }
+    const result = await waitForJob(
+      { ...ready.job, pid: spawned.pid },
+      {
+        deliverable: spec.deliverable,
+        ...(spec.deadlineS !== undefined ? { timeoutMs: (spec.deadlineS + 30) * 1000 } : {}),
+      },
+    )
+    if (spec.json) {
+      console.log(
+        JSON.stringify({
+          ok: result.ok,
+          outcome: result.outcome,
+          job: ready.job.id,
+          agent: spec.agent,
+          program: mat.dir,
+          deliverable: result.deliverablePath ?? null,
+          wake: result.wake ?? null,
+          report: result.report ?? null,
+          log: ready.log,
+          trace: ready.trace,
+          ...(result.why ? { why: result.why } : {}),
+        }),
+      )
+    } else {
+      console.log(`job: ${ready.job.id}`)
+      console.log(`agent: ${spec.agent}`)
+      console.log(`outcome: ${result.outcome}`)
+      if (result.deliverablePath) console.log(`deliverable: ${result.deliverablePath}`)
+      if (result.wake?.message) console.log(`wake: ${result.wake.message}`)
+      if (result.why) console.error(`why: ${result.why}`)
+      console.log(`log: ${ready.log}`)
+      console.log(`trace: ${ready.trace}`)
+    }
+    process.exitCode = result.ok ? 0 : 1
+    return
+  }
+
   if (cmd === "run") {
     const args = process.argv.slice(3)
     const verbose = args.includes("--verbose")
+    const wait = args.includes("--wait")
     // ADR 0006: --from <tool>:<session-id> books the spawning levy
     // as the checkpoint — the Job will wake it once at the end. Inside
     // herdr the pane rides along (HERDR_PANE_ID or --pane): the wake's
@@ -344,12 +480,12 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     }
     // A Job nobody hears finishing is an information gap (j-b6067c:
     // levied without --from, its end reached nobody). Book a levy by
-    // default; the humanless path is an explicit choice, not a
-    // forgotten flag.
+    // default; --wait (foreground receipt watcher) or --unattended are
+    // the explicit alternatives.
     const unattended = args.includes("--unattended")
-    if (!spawner && !unattended) {
+    if (!spawner && !wait && !unattended) {
       console.error("run: no levy booked — pass --from <tool>:<session-id> (the Job wakes it exactly once at the end),")
-      console.error("run: or --unattended if truly nobody waits. The durable receipt lands either way; the wake is the gap you are closing.")
+      console.error("run: --wait (block until wake.json lands), or --unattended if truly nobody waits.")
       process.exitCode = 2
       return
     }
@@ -361,7 +497,7 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
         !(paneIdx !== -1 && i === paneIdx + 1),
     )
     if (!folder) {
-      console.error("usage: whitehartlane run <folder> [--from <tool>:<session-id>] [--pane <pane-id>] [--verbose]")
+      console.error("usage: whitehartlane run <folder> [--from <tool>:<session-id>|--wait|--unattended] [--pane <pane-id>] [--verbose]")
       process.exitCode = 2
       return
     }
@@ -371,8 +507,11 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
       process.exitCode = ready.code
       return
     }
-    if (spawner) {
-      ready.job.spawner = spawner
+    const effectiveSpawner =
+      spawner ??
+      (wait ? { tool: "wait", session_id: `pid-${process.pid}`, since: new Date().toISOString() } : null)
+    if (effectiveSpawner) {
+      ready.job.spawner = effectiveSpawner
       saveJob(ready.job)
     }
     const spawned = spawnRunner(ready.job, import.meta.dirname, {
@@ -396,6 +535,13 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     for (const w of ready.warnings) console.error(`warning: ${w}`)
     console.log(`log: ${ready.log}`)
     console.log(`trace: ${ready.trace}`)
+    if (wait) {
+      const result = await waitForJob({ ...ready.job, pid: spawned.pid })
+      console.log(`outcome: ${result.outcome}`)
+      if (result.wake?.message) console.log(`wake: ${result.wake.message}`)
+      if (result.why) console.error(`why: ${result.why}`)
+      process.exitCode = result.ok ? 0 : 1
+    }
     return
   }
 
