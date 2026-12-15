@@ -638,8 +638,9 @@ export class Rail implements ShepPort {
   // (j-78ca43: two workers in one worktree cross-booked each other).
   private resolveLiveSession(kind: string, cwd: string, since: string, expect?: string): string | null {
     try {
-      const hit = kind === "pi" ? resolvePi({ tool: kind, cwd, since }, expect) : resolveOpencode({ tool: kind, cwd, since }, expect)
-      return hit?.id ?? null
+      if (kind === "pi") return resolvePi({ tool: kind, cwd, since }, expect)?.id ?? null
+      if (kind === "opencode") return resolveOpencode({ tool: kind, cwd, since }, expect)?.id ?? null
+      return null
     } catch {
       return null
     }
