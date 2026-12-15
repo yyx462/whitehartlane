@@ -30,6 +30,16 @@ _Avoid_: fleet, run, campaign, host session, program
 A Job path with no person in the loop. `whitehartlane run --unattended` is that path — explicit on the door, because a Job nobody hears finishing is an information gap; the default books a levy and wakes it once. Direct is not that path. A dead orchestrator and promote still wait for a person, and neither is the happy path.
 _Avoid_: direct, grill, promote
 
+**Driver**:
+The one long-lived process that touches a Node (`bin/driver`). It reads what is wanted from the store, asks the Node through its registration, and reports what the Node said. It outlives every Job, so a kill never waits on the Job's own program. One per home.
+Example: `whl abort` writes a request; the driver closes the panes and books a death only for a pane the Node stopped listing.
+_Avoid_: kubelet, agent, worker, registry
+
+**Node**:
+Anything that can open a pane and run an agent in it: a local multiplexer, a script, another machine behind ssh. The runtime spells a Node's commands once, in its registration.
+Example: `nodes.toml` — `bin = "herdr"`, `prefix = ["box", "herdr"]`, and one argv template per operation.
+_Avoid_: herdr (one Node, not the idea), host, machine
+
 **Program**:
 Code outside this repo. It stands a Job up. The rails make that Job manageable. The program does not rewrite them. This repo does not import it. The typed command is `whitehartlane run`.
 Example: skill-rsi.
