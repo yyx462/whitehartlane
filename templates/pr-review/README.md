@@ -52,7 +52,11 @@ prove (gate)     THE DECISION MODEL — a P0/P1 blocks only with a repro
                     cannot load or was killed → carry-unverified         BLOCK
                   and merge refuses an accept that still names one. When
                   the earlier repros are gone the round re-reads
-                  everything and the receipt says why.
+                  everything and the receipt says why. A fresh finding
+                  that lands on a carried finding's id takes the next
+                  free one (its row keeps the lens's as `lens_id`) —
+                  one id, one finding, for the fix list and the
+                  overrule file.
 divide (gate)   DETERMINISTIC broadcast (2026-11-05, the owner's ruling:
                 the divider LLM is retired): a script sends EVERY blocked
                 finding to EVERY source agent the authoring trace names

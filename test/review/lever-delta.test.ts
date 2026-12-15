@@ -177,7 +177,7 @@ const prove = (dir: string) => {
   assert.equal(r.status, 0, `prove must produce a verdict: ${r.stdout}${r.stderr}`)
   return JSON.parse(readFileSync(join(dir, "data", "review", "verdict.json"), "utf8")) as {
     verdict: string
-    blocked: Array<{ id: string; outcome: string; proof?: string; repro: { test_path: string; command: string }; fix_guarantee?: string }>
+    blocked: Array<{ id: string; outcome: string; proof?: string; claim?: string; lens_id?: string; repro: { test_path: string; command: string }; fix_guarantee?: string }>
     advisory: Array<{ id: string; why: string }>
     adopt: Array<{ id: string; kind: string; test_path: string }>
     carried: string[]
@@ -605,6 +605,67 @@ test("carry-forward: an open finding whose repro is not under data/review/prior/
     assert.equal(v.blocked[0]?.outcome, "carry-unverified")
     assert.match(v.blocked[0]?.proof ?? "", /its repro is not under data\/review\/prior\/repros/)
     assert.ok(!v.advisory.some((a) => a.id === "momentum-2"), "never demoted to advisory")
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test("ONE ID, ONE FINDING — a carried finding and a fresh lens finding that share an id each reach the fix list exactly once (the real prove.sh, then the real divide.sh)", () => {
+  // a lens numbers from 1 every round, so its 2nd finding this round is
+  // "momentum-2" too. The fix list (#315) and the overrule file (ship.ts
+  // shipCheck) both key a blocked row by id: two rows on one id read as ONE
+  // finding twice — the fixer saw the newcomer twice and never the carried
+  // claim, and one recorded "why" answered both.
+  const tmp = mkdtempSync(join(tmpdir(), "aos-ld-oneid-"))
+  const carried = finding()
+  const NEW = finding({ claim: "the counter never resets", location: { file: "src/other.ts", line_start: 1 } })
+  const OTHERS = ["export const counter = 1\n", "export const counter = 1 // reset\n"] as [string, string]
+  const LENS_TEST = [
+    'import assert from "node:assert/strict"',
+    'import { readFileSync } from "node:fs"',
+    'import test from "node:test"',
+    'test("the counter resets", () => {',
+    '  assert.ok(readFileSync("src/other.ts", "utf8").includes("reset"), "the counter never resets")',
+    '})',
+    "",
+  ].join("\n")
+  const idsOf = (v: ReturnType<typeof prove>) => v.blocked.map((b) => b.id).sort()
+  try {
+    // 1. THE RECEIVER: one carried finding + one newcomer on the same id
+    const dir = staged(tmp, { src: BUG, other: OTHERS, open: [carried], repros: { [P]: REPRO }, lenses: [{ unit: "momentum", rows: [NEW], files: { [P]: LENS_TEST } }] })
+    const v = prove(dir)
+    assert.deepEqual(v.carried, [carried.id], "the carried finding keeps the id it was flagged with")
+    const divide = spawnSync("bash", [join(dir, "hooks", "divide.sh")], { encoding: "utf8", timeout: 60_000 })
+    assert.equal(divide.status, 0, `divide must render the list: ${divide.stdout}${divide.stderr}`)
+    const fb = readFileSync(join(dir, "feedback", "author.md"), "utf8")
+    assert.deepEqual([...fb.matchAll(/^### (.+?) — .*$/gm)].map((m) => m[1]).sort(), ["momentum-2", "momentum-2-2"], "each finding has exactly one block — never the newcomer twice")
+    assert.equal(fb.split(String(carried.claim)).length - 1, 1, "the carried claim is in the fix list exactly once")
+    assert.equal(fb.split(String(NEW.claim)).length - 1, 1, "and the newcomer's exactly once")
+    const plan = JSON.parse(readFileSync(join(dir, "data", "review", "fix-plan.json"), "utf8")) as Array<{ findings: string[] }>
+    assert.deepEqual(plan.flatMap((it) => it.findings).sort(), ["momentum-2", "momentum-2-2"], "the plan carries each finding under exactly one item")
+    const newcomer = v.blocked.find((b) => b.claim === NEW.claim)
+    assert.equal(newcomer?.id, "momentum-2-2", "the newcomer takes the next free id")
+    assert.equal(newcomer?.lens_id, "momentum-2", "and keeps the id its lens minted")
+
+    // 2. the next FREE id: an id a later round already gave a newcomer stays taken
+    const P2 = "test/review/momentum-2-2.test.ts"
+    const again = prove(
+      staged(join(tmp, "b"), {
+        src: BUG,
+        other: OTHERS,
+        open: [carried, finding({ id: "momentum-2-2", claim: "the latch never clears", repro: { test_path: P2 } })],
+        repros: { [P]: REPRO, [P2]: LENS_TEST },
+        lenses: [{ unit: "momentum", rows: [NEW], files: { [P]: LENS_TEST } }],
+      }),
+    )
+    assert.deepEqual(again.carried, ["momentum-2", "momentum-2-2"])
+    assert.deepEqual(idsOf(again), ["momentum-2", "momentum-2-2", "momentum-2-3"], `no id is reused while the verdict still names it: ${JSON.stringify(idsOf(again))}`)
+
+    // 3. an id RESOLVED this round is taken too — its adopt entry still speaks it
+    const fixed = prove(staged(join(tmp, "c"), { src: FIXED, other: OTHERS, open: [carried], repros: { [P]: REPRO }, lenses: [{ unit: "momentum", rows: [NEW], files: { [P]: LENS_TEST } }] }))
+    assert.deepEqual(fixed.resolved, [carried.id])
+    assert.deepEqual(idsOf(fixed), ["momentum-2-2"], "the newcomer does not step onto an id this verdict just resolved")
+    assert.equal(fixed.verdict, "reject", "the newcomer still blocks")
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }

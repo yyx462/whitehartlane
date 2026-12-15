@@ -160,10 +160,25 @@ for (const o of open) {
     still(o, "carry-unverified", `its repro could not be verified on HEAD (${c1}, then ${c2}) — cannot verify; still blocking`, seat)
   }
 }
-for (const f of findings) {
+// ONE ID, ONE FINDING. A lens numbers from 1 every round, so a fresh finding
+// can land on an id this verdict already names — one carried from the
+// rejecting round, or one resolved just now. The earlier row keeps the name
+// it was flagged with (the fixer's answers, the overrule file in ship.ts
+// shipCheck and the next round's carry all speak it); the newcomer takes the
+// next free derivative and keeps the lens's own id as lens_id. Every reader
+// keys a blocked row by id — the fix list (hooks/divide.sh) rendered two rows
+// on one id as ONE finding twice.
+const taken = new Set([...carriedIds, ...resolved])
+for (let f of findings) {
   const isBlockingSev = f.severity === "P0" || f.severity === "P1"
   if (f.outcome === "malformed") { advisory.push({ ...f, why: "unparseable line — never blocks" }); ledger.push({ id: f.id, lens: f.lens, severity: f.severity, outcome: "malformed" }); continue }
   if (seats.has(f.repro?.test_path)) { advisory.push({ ...f, why: `duplicate of carried ${seats.get(f.repro.test_path)} — one repro, one finding; never a second block` }); ledger.push({ id: f.id, lens: f.lens, severity: f.severity, outcome: "duplicate" }); continue }
+  if (typeof f.id === "string" && taken.has(f.id)) {
+    let n = 2
+    while (taken.has(`${f.id}-${n}`)) n++
+    taken.add(`${f.id}-${n}`)
+    f = { ...f, id: `${f.id}-${n}`, lens_id: f.id }
+  } else if (typeof f.id === "string") taken.add(f.id)
   if (!isBlockingSev) { advisory.push({ ...f, why: `${f.severity}: advisory by severity` }); ledger.push({ ...f, why: `${f.severity}: advisory by severity` }); continue }
   if (!f.repro?.test_path) { advisory.push({ ...f, why: `${f.severity} without repro — unproven` }); ledger.push({ id: f.id, lens: f.lens, severity: f.severity, outcome: "unproven" }); continue }
   if (proven >= PROVE_CAP) { advisory.push({ ...f, why: `prove cap (${PROVE_CAP}) reached — degraded, rerun review` }); ledger.push({ id: f.id, lens: f.lens, severity: f.severity, outcome: "capped" }); continue }

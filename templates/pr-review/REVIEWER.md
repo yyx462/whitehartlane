@@ -36,9 +36,12 @@ rejecting round's head. The earlier findings are verified by their
 tests: the prove gate re-runs every open repro on HEAD before it
 judges anything new. So do not re-report them (a finding on a carried
 repro is a duplicate, never a second block) and never write your own
-repro at a path `review/prior/open.json` names. For each one whose fix
-is in this diff, check its twins — search the whole repo for every
-other site making the same decision. Then hunt the new bytes.
+repro at a path `review/prior/open.json` names. Number your findings as
+always: an id that list already names is taken, and a new finding on it
+is re-numbered in the verdict (its row keeps yours as `lens_id`). For
+each one whose fix is in this diff, check its twins — search the whole
+repo for every other site making the same decision. Then hunt the new
+bytes.
 
 ## Severity
 
