@@ -177,7 +177,7 @@ const prove = (dir: string) => {
   assert.equal(r.status, 0, `prove must produce a verdict: ${r.stdout}${r.stderr}`)
   return JSON.parse(readFileSync(join(dir, "data", "review", "verdict.json"), "utf8")) as {
     verdict: string
-    blocked: Array<{ id: string; outcome: string; repro: { test_path: string; command: string }; fix_guarantee?: string }>
+    blocked: Array<{ id: string; outcome: string; proof?: string; repro: { test_path: string; command: string }; fix_guarantee?: string }>
     advisory: Array<{ id: string; why: string }>
     adopt: Array<{ id: string; kind: string; test_path: string }>
     carried: string[]
@@ -348,6 +348,7 @@ test("carry-forward end to end (door → staged run dir → intake → prove): t
     const intake = spawnSync("bash", [join(prog, "hooks", "intake.sh")], { encoding: "utf8", timeout: 120_000 })
     assert.equal(intake.status, 0, `intake must succeed: ${intake.stdout} ${intake.stderr}`)
     assert.equal(readFileSync(join(prog, "data", "review", "prior", "repros", P), "utf8"), REPRO, "the staged copy carries the door's write — data/ travels whole")
+    assert.deepEqual(JSON.parse(readFileSync(join(prog, "data", "review", "prior", "open.json"), "utf8")), [finding()], "and open.json beside it — the carrier (prepareRun → stageRun → copyBeside) delivered both of the door's writes into the run dir the hooks read")
     assert.ok(!existsSync(join(prog, "data", "review", "head", P)), "sanity: nothing put the carried repro into the checkout")
 
     mkdirSync(join(prog, "units", "principles"), { recursive: true }) // the lenses found nothing in the new bytes
@@ -561,6 +562,49 @@ test("a lens test that merely shares a carried path is NOT a duplicate — the c
       "two different tests at one path are two findings, each proven on its own bytes",
     )
     assert.ok(!v.advisory.some((a) => /duplicate/.test(a.why)))
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test("carry-forward: a repro whose own path AND its beside-seat both hold other files is carry-unverified — never overwritten, never dropped", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "aos-ld-seat-"))
+  try {
+    const LENS_TEST = ['import test from "node:test"', 'test("the lens own test", () => {})', ""].join("\n")
+    const STRAY = ['import test from "node:test"', 'test("a file the author left at the beside-seat", () => {})', ""].join("\n")
+    const SIBLING = "test/review/momentum-2.carried.test.ts"
+    const dir = staged(tmp, { src: BUG, open: [finding()], repros: { [P]: REPRO }, lenses: [{ unit: "momentum", rows: [], files: { [P]: LENS_TEST } }] })
+    // the lens's own test holds the repro's path, and a different file (an
+    // adopted, edited copy) already sits at the beside-seat too
+    writeFileSync(join(dir, "data", "review", "head", SIBLING), STRAY)
+    const v = prove(dir)
+    assert.equal(v.verdict, "reject", "INV-8: a carried repro that cannot run at its own bytes is not a pass")
+    assert.deepEqual(v.carried, ["momentum-2"])
+    assert.equal(v.blocked.length, 1)
+    assert.equal(v.blocked[0]?.outcome, "carry-unverified")
+    assert.equal(v.blocked[0]?.repro.test_path, SIBLING, "the receipt names the seat it could not take")
+    assert.match(v.blocked[0]?.proof ?? "", /holds a different file/)
+    assert.equal(readFileSync(join(dir, "data", "review", "head", SIBLING), "utf8"), STRAY, "the checkout's own file is never overwritten")
+    assert.equal(readFileSync(join(dir, "data", "review", "head", P), "utf8"), LENS_TEST, "nor the lens's")
+    assert.ok(!v.advisory.some((a) => a.id === "momentum-2"), "never demoted to advisory")
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test("carry-forward: an open finding whose repro is not under data/review/prior/repros is carry-unverified — still blocking, never advisory", () => {
+  // the door writes open.json only when every repro rode out (it falls back to
+  // the full era otherwise) — this is prove's OWN door for a staging that lost
+  // one anyway: what cannot run is not a pass
+  const tmp = mkdtempSync(join(tmpdir(), "aos-ld-norepro-"))
+  try {
+    const v = prove(staged(tmp, { src: BUG, open: [finding()], repros: {} }))
+    assert.equal(v.verdict, "reject")
+    assert.deepEqual(v.carried, ["momentum-2"])
+    assert.equal(v.blocked.length, 1)
+    assert.equal(v.blocked[0]?.outcome, "carry-unverified")
+    assert.match(v.blocked[0]?.proof ?? "", /its repro is not under data\/review\/prior\/repros/)
+    assert.ok(!v.advisory.some((a) => a.id === "momentum-2"), "never demoted to advisory")
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }
