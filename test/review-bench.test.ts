@@ -1,14 +1,13 @@
 // test/review-bench.test.ts — the review bench's own lane (README:
 // test/review-bench/). Zero tokens, no agents: `live` is the one verb this file
 // never calls — its safety rail and its parsing are pinned on their own.
-//   1. the pool proves what it claims (seeded/control keys; history and loop
-//      need bundles + npm ci — `bench check --all` before a live lane)
+//   1. the pool proves what it claims (seeded/control keys; history needs
+//      bundles + npm ci — `bench check --all` before a live lane)
 //   2. the rehearsal: the REAL chain on scripted minds — the §10 table, and
 //      prove's outcome for every scripted finding, read off the ledger
 //   3. the scorer's mechanical rules
 //   4. compare — the release gate
 //   5. what `live` reads: a job row, an old pr.md, a job trace, a history bundle
-//   6. a loop: two rounds of one PR, in order, on one repo
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -426,7 +425,6 @@ test("a loop scores one row per round, and the lane reads round 2 alone", () => 
   )
   assert.equal(kase.key.length, 3, "the case's own key is every round's, flattened")
   assert.equal(roundView(kase, { ...r2, key: [] }).expect, "accept", "a round with no key expects accept")
-  // round 1's row is scored on round 1's key only: round 2's finding is extra there, and never a hit
   const onR1 = scoreCase(roundView(kase, r1), { verdict: "reject", blocked: [finding("src/engines/lab.ts", 251)], advisory: [] })
   assert.deepEqual([onR1.id, onR1.key, onR1.hits, onR1.coverage, onR1.extra], ["l1-prompted-stamp#r1", 1, 0, 0, 1])
   const onR2 = scoreCase(roundView(kase, r2), { verdict: "reject", blocked: [finding("src/engines/coworker-run.ts", 239, "m"), finding("src/engines/coworker-run.ts", 240, "q"), finding("src/engines/lab.ts", 251)], advisory: [] })
@@ -438,12 +436,10 @@ test("a loop scores one row per round, and the lane reads round 2 alone", () => 
   assert.equal(aggregateOf([sc({ id: "a" }), onR1]).loop_round2_coverage, null, "a lane whose loop never reached round 2 did not measure it")
   const timed = aggregateOf([onR1, onR2, sc({ id: "l2-x#r2", source: "loop", key: 2, hits: 1, coverage: 0.5, wall_min: 4, under_10: true })])
   assert.deepEqual([timed.loop_round2_coverage, timed.loop_round2_wall_p50], [3 / 4, 4])
-  // per loop, off its rows
   assert.deepEqual(loopsOf([onR1, onR2]), [{ id: "l1-prompted-stamp", rounds_run: 2, accepted_at_round: null, round2_coverage: 1, round2_wall_min: null, r1_resolved: null }])
   const accepted = { ...onR1, verdict: "accept" as const, verdict_ok: false }
   assert.deepEqual(loopsOf([accepted]), [{ id: "l1-prompted-stamp", rounds_run: 1, accepted_at_round: 1, round2_coverage: null, round2_wall_min: null, r1_resolved: null }])
   assert.deepEqual(loopsOf([sc({ id: "c1-clean" })]), [], "no loop rows, no loop")
-  // a loop key is replayed history too: its extra is unkeyed, never a false positive
   assert.deepEqual([aggregateOf([onR1]).unkeyed, onR1.false_positives], [1, null])
 })
 
@@ -574,16 +570,13 @@ test("compare: the loop's round-2 coverage is gated — a round 2 that catches l
   assert.equal(drop.exit, 1)
   assert.equal(drop.verdict, "REGRESS")
   assert.match(drop.lines.join("\n"), /^loop_round2_coverage\s+1\.000\s+0\.500\s+REGRESS$/m)
-  // a loop that accepted at round 1 scored a different case set: refused like any two lanes that did not score the same rounds
   const unmeasured = compareResults(result(others()), result([...others(), round2(2, 9)]))
   assert.equal(unmeasured.exit, 2)
   assert.match(unmeasured.lines[0], /different case sets/)
-  // no loop round 2 on EITHER side (a dev lane, a case subset): the gated column is n/a on both and does not block
   const none = compareResults(result(others()), result(others()))
   assert.equal(none.exit, 0)
   assert.match(none.lines.join("\n"), /^loop_round2_coverage\s+n\/a\s+n\/a\s+n\/a$/m)
   assert.match(none.lines.join("\n"), /n\/a on a gated column/)
-  // a result the pre-loop bench wrote: the columns are absent, not null
   const older = JSON.parse(JSON.stringify(result([...others(), round2(2)]))) as { aggregate: Record<string, unknown> }
   delete older.aggregate.loop_round2_coverage
   delete older.aggregate.loop_round2_wall_p50
@@ -757,9 +750,7 @@ test("history isolation: the reviewers' clone holds the head's ancestry and not 
   assert.equal(git(repo, "remote"), "", "nothing to fetch from")
 })
 
-// ── 6. a loop: two rounds of one PR, in order, on one repo ──────────
 const WHL = join(import.meta.dirname, "..", "bin", "whl")
-// a tiny PR with a real loop in it: round 1 breaks a; the fix repairs a and breaks b — the twin path it left behind; the reference repairs both
 function loopSource(work: string, fixA = true) {
   const src = join(work, "src")
   mkdirSync(src, { recursive: true })
@@ -785,7 +776,6 @@ function loopSource(work: string, fixA = true) {
   const ref = commit({ "src/a.ts": "clean\n", "src/b.ts": "clean\n" }, "the next round's fix")
   return { src, base, r1, r2, merge, ref }
 }
-// a key: it runs at test/review/<name>.test.ts, so its imports are relative to that home
 const cleanTest = (file: string): string =>
   `import test from "node:test"\nimport assert from "node:assert/strict"\nimport { readFileSync } from "node:fs"\ntest("${file} is clean", () => {\n  assert.equal(readFileSync(new URL("../../${file}", import.meta.url), "utf8"), "clean\\n")\n})\n`
 const KEYS = (): [KeyDefect, KeyDefect] => [
@@ -870,7 +860,6 @@ test("check: a fix that leaves round 1's defect on board must key it again in ro
     "the same head, keyed again: sound",
   )
   assert.equal(resolvedOf(healed[1].carry!), false, "still on board, and now counted")
-  // round 2's head must DESCEND from round 1's, or the door would not count round 1 as a prior
   git(s.src, "checkout", "-q", "-b", "side", s.base)
   git(s.src, "commit", "-q", "--allow-empty", "-m", "a side commit")
   const side = git(s.src, "rev-parse", "HEAD")
@@ -925,7 +914,6 @@ test("a loop's repo grows one round at a time: round 1 cannot show the fix, and 
   assert.throws(() => git(repo, "cat-file", "-e", `${s.r2}^{commit}`), /→ 128/, "round 2's commit — the fix — is not in round 1's world")
   assert.throws(() => git(repo, "cat-file", "-e", `${s.ref}^{commit}`), /→ 128/, "nor is the reference")
 
-  // round 1's verdict lands in the store the way the door writes it
   const home = join(work, "home")
   const store = join(home, "sessions")
   const verdict = (word: string): void => {
@@ -940,12 +928,10 @@ test("a loop's repo grows one round at a time: round 1 cannot show the fix, and 
   assert.equal(git(repo, "rev-parse", "r2"), s.r2)
   assert.deepEqual([git(repo, "remote"), existsSync(`${repo}.r2.bundle`)], ["", false], "the bundle was the whole world: nothing is left to fetch from")
 
-  // the door's own read (src/doors/ship.ts): round 1's verdict is a prior of round 2's levy — same repo path, descending heads
   assert.deepEqual(
     verdictsForBranch(repo, s.r2, { base: s.base, root: store }).map((p) => [p.verdict.head, p.verdict.verdict]),
     [[s.r1, "reject"]],
   )
-  // …so the materialized program is handed round 1 down. MATERIALIZE-ONLY: no --from, no --unattended, the stub orchestrator
   const handDown = (out: string): Record<string, string> => {
     const r = run("bash", [WHL, "review", repo, "--base", "master", "--head", "r2", "--out", out, "--title", "a loop"], { env: { AGENTIC_OS_HOME: home, AGENTIC_OS_NOTIFY: "0", AGENTIC_OS_ORCHESTRATOR: join(import.meta.dirname, "orchestrator-stub.mjs"), WHL_GATE: "off", WHL_JEV_BIN: "/nonexistent-jev" }, timeout: 120_000 })
     assert.equal(r.code, 0, r.out)

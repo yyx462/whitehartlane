@@ -170,7 +170,9 @@ Every other case is ONE review pass. A loop is one real PR reviewed at two
 heads it really had — round 1, the PR's own fix commit, round 2 — and it is
 the instrument for a "round 2 reads only the fix" change in the rail: the
 rounds are keyed separately, so a rail is scored on what it catches at round 2
-given THAT fix, and on whether it can tell that the fix resolved round 1.
+given THAT fix, and on whether it can tell that the fix resolved round 1. The
+rules and their reasons are recorded in `docs/adr/0020-review-bench-loop-case.md`
+— the code keeps no comment to say so.
 
 - **Shape.** `source = "loop"` and no `expect`; a `[history]` block carrying
   `base_sha` and `ref_sha`; exactly two `[[round]]` blocks (`n`, `head_sha`),
