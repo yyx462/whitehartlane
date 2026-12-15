@@ -24,7 +24,13 @@ import { sweepZombies } from "./sweep-zombie-watchers.mjs"
 // under the system tmpdir (the fixture rule src/doors/watcher-sweep.ts
 // uses). NOT SEEN: a test whose world is outside tmpdir (announced as
 // store-growth, not counted), appends to existing records, ledger /
-// kill-log / spool rows, a writer that outlives the process, a SIGKILLed run.
+// kill-log / spool rows, a writer that outlives the process, a SIGKILLed
+// run, an unreadable real store (any read error but ENOENT leaves
+// nothing to compare). NOT ATTRIBUTED: the store is read, not the writer
+// — a record a CONCURRENT lane books while this process lived fails THIS
+// run too (the message's "or a concurrent lane"). PROVEN FIRING by
+// test/sweep-on-exit.test.ts: a fixture books a job record under a fake
+// HOME, and its run exits 1.
 const exported = process.env.AGENTIC_OS_HOME
 delete process.env.AGENTIC_OS_HOME
 const realHome = homeRoot()
