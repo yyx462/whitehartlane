@@ -88,7 +88,11 @@ keeps what it scored. Case repos and levy logs stay under
   review scores `none`, and the gate's ledger rows land in the real store.
 - `--force` is the door's override for a trunk whose `review-gate.toml` says
   `auto = false` (this repo's does). It appends an `--force override` row to
-  the gate's ledger for every case, harmless or not.
+  the gate's ledger for every case, harmless or not. It does not lift the
+  round cap (`[stop] max_rounds`, default 2): the real store remembers a
+  history head's prior rounds, so a head at or past the cap is refused — at
+  the cap `--extra-round` buys the single round past it, past it nothing
+  does. A live lane needs history heads under the cap.
 
 ## The gate (`compare`)
 

@@ -166,14 +166,30 @@ export function appendLedgerRow(row: Omit<LedgerRow, "ts">, path = ledgerPath())
   appendFileSync(path, JSON.stringify({ ts: new Date().toISOString(), ...row }) + "\n")
 }
 
+// the parent is created at write time (gate-r2 tests-1): a first
+// decision on a fresh machine must mint the ledger, not ENOENT
+const appendRow = (path: string, row: Record<string, unknown>): void => {
+  mkdirSync(dirname(path), { recursive: true })
+  appendFileSync(path, JSON.stringify({ ts: new Date().toISOString(), ...row }) + "\n")
+}
+
 // #275 — the off-switch's own row: a REFUSAL is a gate decision the
 // audit trail must carry (who asked, what the contract said, why no
 // round ran). A distinct shape on purpose — no classed features, no
 // roster: nothing was reviewed, and the row must never read like a
 // decision that was.
 export function appendRefusalRow(repo: string, head: string, why: string, path = ledgerPath()): void {
-  mkdirSync(dirname(path), { recursive: true })
-  appendFileSync(path, JSON.stringify({ ts: new Date().toISOString(), repo, head, action: "refused", why }) + "\n")
+  appendRow(path, { repo, head, action: "refused", why })
+}
+
+// the round cap's override row: --extra-round levied ONE more round past
+// [stop] max_rounds — who asked, which lineage, which round. The refusal
+// row's classless shape; a GRANTED round's action, never "refused".
+export function appendExtraRoundRow(
+  row: { repo: string; head: string; headSha: string; baseSha: string; by: string; round: number; max: number; why: string },
+  path = ledgerPath(),
+): void {
+  appendRow(path, { ...row, action: "extra-round" })
 }
 
 function verdictRedsByHeadSha(): Map<string, { red: boolean }> {
