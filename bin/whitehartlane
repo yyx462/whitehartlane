@@ -271,7 +271,7 @@ async function main() {
   spawn --agent <kind> --task <prompt|@file> [--cwd <dir>] [--wait|--from <tool>:<sid>]
                                        spawn any supported agent on a bounded
                                        task (opencode, pi, claude, codex,
-                                       gemini, agy, cursor, mock)
+                                       gemini, agy, cursor, grok, mock)
   run <folder> [--from <tool>:<sid>|--wait]
                                        commission a spur (the levy walks away
                                        or --wait blocks on wake.json)
@@ -344,7 +344,7 @@ usage:
   whl spawn --agent <kind> --task <prompt|@file> [options]
 
 required:
-  --agent <kind>            worker agent kind (opencode, pi, claude, codex, gemini, agy, cursor, mock)
+  --agent <kind>            worker agent kind (opencode, pi, claude, codex, gemini, agy, cursor, grok, mock)
   --task <prompt|@file>     inline task prompt, or @path/to/prompt.md
   one wake consumer:
     --wait                  block until wake.json lands (for any agent's tracked background shell)
@@ -354,10 +354,12 @@ required:
 optional:
   --cwd <dir>               target workspace (default: cwd; added to roots.txt)
   --name <slug>             task/spur label
-  --model <provider/model>  model pin
+  --model <provider/model>  model pin (default: zhipuai-coding-plan/glm-5.3-flash for opencode/pi; native default otherwise)
   --deliverable <file>      deliverable filename in unit dir (default: result.md)
   --timeout <dur>           deadline (e.g. 15m, 900s, 2h)
   --root <dir>              extra allowed root (repeatable)
+  --show <place>            Herdr.app placement: sidebar (default, nested under master), left, right, down, tab
+  --runtime <hc|herdr>      force herdr-core/Herdr.app (hc) or legacy herdr
   --pane <pane-id>          explicit herdr pane id (with --from)
   --verbose                 stream verbose rail logs
   --json                    emit machine-readable JSON`)
@@ -395,8 +397,12 @@ optional:
       ready.job.spawner = effectiveSpawner
       saveJob(ready.job)
     }
+    const extraEnv = {}
+    if (spec.verbose) extraEnv.AGENTIC_OS_VERBOSE = "1"
+    if (spec.show) extraEnv.AGENTIC_OS_SHOW = spec.show
+    if (spec.runtime) extraEnv.AGENTIC_OS_RUNTIME = spec.runtime
     const spawned = spawnRunner(ready.job, import.meta.dirname, {
-      extraEnv: spec.verbose ? { AGENTIC_OS_VERBOSE: "1" } : undefined,
+      extraEnv: Object.keys(extraEnv).length > 0 ? extraEnv : undefined,
     })
     if (!spawned.ok) {
       abortJob(ready.job, spawned.why, 0, "cli")
