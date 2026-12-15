@@ -289,7 +289,6 @@ export function scoreCase(kase: Case, verdict: Verdict | null, timing: Timing = 
     coverage: kase.key.length ? hits / kase.key.length : null,
     blocked: blocked.length,
     dups: onKey - hits,
-    // the fix list the fixer is handed: the plan the round wrote, else what the rail's own rule makes of the verdict
     fix_items: extra.fix_items ?? clusterBlocked(blocked).length,
     extra: extraN,
     false_positives: kase.source === "control" ? extraN : null,
@@ -618,7 +617,6 @@ function rosterOf(runDir: string): string[] {
 }
 
 type RunState = { verdict: Verdict | null; outcome: string | null; roster: string[]; timing: Timing; fix_items: number | null }
-// the round's own fix plan counts only when it carries this verdict's blocked findings exactly — a plan another round left behind is not this round's fix list
 const planItems = (plan: unknown, blocked: Finding[] | undefined): number | null => {
   if (!Array.isArray(plan) || !blocked) return null
   const ids = (xs: unknown[]) => JSON.stringify(xs.map(String).sort())

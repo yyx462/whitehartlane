@@ -223,7 +223,6 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
     assert.equal(c.blocked, 5)
     assert.equal(c.dups, 1)
     assert.equal(c.extra, 1, "questions-2 at src/doors/review.ts:73 — its trunk test is another PR's and passes on this head")
-    // FOUR items, one per window (its case.toml: "5 blocked, 4 windows") — the unkeyed questions-2 is a root cause of its own
     assert.equal(c.fix_items, 4)
   })
 
@@ -398,7 +397,6 @@ test("compare: PASS when nothing gated regressed, with the watch columns beside"
   const same = compareResults(result(before()), result(before()))
   assert.equal(same.exit, 0)
   assert.match(same.lines.join("\n"), /PASS =/)
-  // a longer fix list alone never fails the gate — it is watched, not gated
   const noisyPlan = compareResults(result(better()), result(better().map((c) => ({ ...c, fix_items: c.fix_items + 9 }))))
   assert.equal(noisyPlan.exit, 0)
   assert.match(noisyPlan.lines.join("\n"), /^fix_items_total\s+2\s+20\s+watch$/m)
@@ -574,21 +572,16 @@ test("fix_items: the round's own fix plan when it carries the verdict exactly, e
   const runDir = join(home, "sessions", "s-plan", "jobs", "j-plan", "run")
   mkdirSync(join(runDir, "data", "review"), { recursive: true })
   const kase = loadCases().find((k) => k.id === "c2-twin")!
-  // one bug filed three times, three spellings of one file: ONE item under the rail's rule
   const blocked = [finding("src/stop.ts", 3, "principles-1"), finding("./src/stop.ts", 12, "tests-1"), { id: "tests-2", location: { file: "src/x/../stop.ts", line_start: 9 } }]
   writeFileSync(join(runDir, "data", "review", "verdict.json"), JSON.stringify({ verdict: "reject", blocked, advisory: [] }))
-  // no plan (a round from before the fix list, or one divide never reached): the rule, never a re-spelling
   assert.equal(scoreRunDir(kase, runDir).fix_items, 1)
-  // a plan is the measure when it carries this verdict's findings exactly — its length wins over the rule
   const plan = join(runDir, "data", "review", "fix-plan.json")
   writeFileSync(plan, JSON.stringify([{ item: "F1", findings: ["principles-1"] }, { item: "F2", findings: ["tests-1", "tests-2"] }]))
   assert.equal(scoreRunDir(kase, runDir).fix_items, 2)
-  // a plan another round left behind, or an unreadable one, does not speak for this round
   for (const stale of [JSON.stringify([{ item: "F1", findings: ["momentum-1"] }]), "not json"]) {
     writeFileSync(plan, stale)
     assert.equal(scoreRunDir(kase, runDir).fix_items, 1)
   }
-  // two defects in two files are two items; a verdict-less round has none
   writeFileSync(join(runDir, "data", "review", "verdict.json"), JSON.stringify({ verdict: "reject", blocked: [finding("src/a.ts", 3, "a-1"), finding("src/b.ts", 900, "b-1")], advisory: [] }))
   assert.equal(scoreRunDir(kase, runDir).fix_items, 2)
   assert.equal(scoreRunDir(kase, join(home, "nowhere")).fix_items, 0)

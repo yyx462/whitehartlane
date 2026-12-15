@@ -78,6 +78,29 @@ representative line.
 - Wall percentiles are nearest-rank (sort, take `ceil(p·n)`): honest on
   small lanes — no interpolated minute that no case ever took.
 
+### The fix list, as the bench measures it
+
+`fix_items` is what the fixer is handed: the plan the round wrote, else
+what the rail's own rule makes of the verdict. The bench imports that
+rule (`templates/pr-review/hooks/lib/cluster.mjs`) and never re-spells it.
+
+- The round's own fix plan counts only when it carries this verdict's
+  blocked findings exactly. A plan another round left behind, or an
+  unreadable one, does not speak for this round.
+- With no plan — a round from before the fix list, or one divide never
+  reached — the rule answers, never a re-spelling.
+- When the plan does carry the verdict's findings exactly, its length
+  wins over the rule.
+- One bug filed three times, in three spellings of one file, is ONE item
+  under the rule; two defects in two files are two items; a verdict-less
+  round has none.
+- `h3-review-gate` yields FOUR items, one per window (its `case.toml`:
+  "5 blocked, 4 windows"): the unkeyed `questions-2` is a root cause of
+  its own.
+- `fix_items_total` is a watch column — a longer fix list alone never
+  fails the gate — and prints as a count ("2", never "2.000"), like the
+  other whole-number columns.
+
 ### The gate (`compare`)
 
 Four columns are gated: **coverage, verdict accuracy, false positives and
