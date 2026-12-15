@@ -894,16 +894,15 @@ export function cycle(deps: CycleDeps): boolean {
   // since belongs to the grace lane, not this one.
   const penJudge: Judge = (b) => {
     if (b.paneStatus !== "idle") return { kind: "none" }
-    if (b.flight.settleAttempts !== 0 && !b.flight.workedSinceAttempt) return { kind: "none" }
     if (b.waited) return { kind: "defer", why: "waiting by design — a live child owns this silence" }
     const probe = probeDeliverable(deps.taskDir, b.id)
-    deps.emit?.("unit.grade", {
-      unit: b.id,
-      status: probe.ok ? "ok" : "fail",
-      detail: probe.detail,
-      trigger: "idle",
-    })
     if (probe.ok) {
+      deps.emit?.("unit.grade", {
+        unit: b.id,
+        status: "ok",
+        detail: probe.detail,
+        trigger: "idle",
+      })
       return {
         kind: "close",
         stage: "settle",
@@ -913,6 +912,13 @@ export function cycle(deps: CycleDeps): boolean {
         trigger: "idle+grade",
       }
     }
+    if (b.flight.settleAttempts !== 0 && !b.flight.workedSinceAttempt) return { kind: "none" }
+    deps.emit?.("unit.grade", {
+      unit: b.id,
+      status: "fail",
+      detail: probe.detail,
+      trigger: "idle",
+    })
     b.flight.settleAttempts += 1
     b.flight.workedSinceAttempt = false
     if (b.flight.settleAttempts > SETTLE_ATTEMPT_CAP) {
