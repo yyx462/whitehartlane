@@ -69,7 +69,7 @@ A Job started this way can finish with no person in the loop. A dead orchestrato
   session (ADR 0013 — the task-dir `checkpoints.jsonl` store is
   retired). Event kinds:
   `route, admit, reject, job.born, job.orphaned, job.relaunched,
-  pane.born, pane.died, reprompt, backpressure, unit.finished,
+  pane.born, pane.died, pane.alive, reprompt, backpressure, unit.finished,
   job.retired, job.aborted, wake.consumed, fatal`.
 - **Booked birth (JEV).** `src/policy.ts` admits — deterministic checks
   (slots, retry cap, one Job; a fork's seed must resolve); every pane
@@ -81,6 +81,13 @@ A Job started this way can finish with no person in the loop. A dead orchestrato
 - **The pane ledger and the receipt.** Panes of a Job are booked
   born/died; retire = this Job's panes remaining 0 (`job.retired`).
   Records are never deleted — `retired` is a state.
+- **The driver (ADR 0019).** One long-lived process (`bin/driver`) is
+  the node's only hands: every node command is read from its
+  registration (`src/driver/node-config.ts`), and a pane is booked
+  dead only when the node stopped listing it. The door asks through the
+  store (`<home>/node-work/`) and never dials a node itself: `abort`
+  closes panes through it, and `audit`, `sweep` and `doctor` ask it
+  what is alive. The engines' own pane work still rides the Rail.
 - **Permission decisions (JEV's other half).** A blocked pane is a
   question; `src/permission.ts` answers it — typed, not an agent:
   allow (inside the member's roots), deny (secrets, outside home),
@@ -123,14 +130,16 @@ A Job started this way can finish with no person in the loop. A dead orchestrato
   With this, worker permissions are restrictive by default: no
   dialog ever waits for a person — in every workflow, not just
   coworker.
-- **Fail recovery, both halves.** Detect: `audit` (unadmitted panes),
-  `sweep` (running Job, dead orchestrator pid). Recover, ask-first: a
+- **Fail recovery, both halves.** Detect: `audit` (agents live on the
+  node that no Job books), `sweep` (running Job, dead orchestrator pid) —
+  both ask the node through the driver (ADR 0019), never a registry. Recover, ask-first: a
   dead orchestrator parks the Job `orphaned` in a derived queue —
   announced on the periodic check, never a wake, never
   auto-resurrected (what you killed stays killed); graceful stops pause
   or abort and never orphan. `pause` drains to the workflow's boundary
   and books `paused` (ADR 5); `abort` kills now (SIGKILL — booked
-  sessions survive); `continue` is user-decided, retires stragglers of
+  sessions survive) and the driver closes the Job's panes, confirming
+  each one (ADR 0019); `continue` is user-decided, retires stragglers of
   the parked generation first, and rebirths unfinished work from booked
   session pointers — never capped, a soft `continued ×N` counter. The
   lab drains to quiescence (no mock in flight, the actor not
