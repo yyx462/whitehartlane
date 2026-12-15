@@ -270,7 +270,9 @@ test("the verdict a verify answers to is the NEAREST judged head, not the newest
     for (const [sid, head, id, body, at] of [["s-a", w.judged, "a-1", NEVER, now], ["s-b", j2, "b-1", WAITS, now - 5000]] as const) {
       const dir = join(w.home, "sessions", sid, "jobs", "j1", "run", "data", "review")
       mkdirSync(join(dir, "repros", "test", "review"), { recursive: true })
-      writeFileSync(join(dir, "verdict.json"), JSON.stringify({ verdict: "reject", head, blocked: [{ id, severity: "P1", claim: `claim ${id}`, repro: { test_path: `test/review/${id}.test.ts` } }] }))
+      // a real verdict names its base (prove.sh writes base: BASE_SHA) —
+      // nameless, the door's own drift guard refuses before this law shows
+      writeFileSync(join(dir, "verdict.json"), JSON.stringify({ verdict: "reject", base: w.base, head, blocked: [{ id, severity: "P1", claim: `claim ${id}`, repro: { test_path: `test/review/${id}.test.ts` } }] }))
       writeFileSync(join(dir, "repros", "test", "review", `${id}.test.ts`), body)
       utimesSync(join(dir, "verdict.json"), at, at)
     }
