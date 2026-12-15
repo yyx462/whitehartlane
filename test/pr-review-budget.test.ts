@@ -25,7 +25,17 @@
 //   - coverage.md + result.md, then STOP
 // and that the r24 budget it replaced (8 repros, three runs, three passes)
 // is gone: a preamble carrying two budgets carries none.
+//
+// Three corrections to the measured text (2026-12-16), none of them the
+// lever — the budget is the budget alone: PR #283's optional QUESTIONS.md
+// pointer is KEPT (the 2026-12-10 copy dropped it by accident, a
+// hand-retyped intro); step (2) asks for REVIEWER.md's whole-repo twin hunt
+// ("only the repo sites the diff's decisions touch" read as "only the
+// diffed lines" — the opposite); and the off-limits clause allows the
+// review's own files, which the same preamble tells the reader to open.
+// The fourth test pins all three.
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import test from "node:test"
 import { loadManifest, unitsFromStages, type Stage } from "../src/doors/hooks.ts"
@@ -78,5 +88,37 @@ test("the budget reaches every lens: each roster brief is the preamble first", (
     const brief = effective.get(u.id)
     assert.ok(brief, `unit ${u.id} is compiled from the stages`)
     assert.equal(brief, `${preamble}\n\n${u.brief}`, `${u.id}'s effective brief is the preamble + its own entry — the budget rides first`)
+  }
+})
+
+test("the preamble agrees with REVIEWER.md and with itself (the 2026-12-16 corrections)", () => {
+  const { preamble } = lenses()
+  const reviewer = readFileSync(join(ROOT, "templates", "pr-review", "REVIEWER.md"), "utf8")
+
+  // 1 — the optional pointer stays, in the trunk's own words
+  assert.match(
+    preamble,
+    /Then read \.\.\/\.\.\/data\/INVARIANTS\.md \(what right means here\) and, if you want a mechanical floor, \.\.\/\.\.\/data\/QUESTIONS\.md \(the fixed questions — a checklist now, no lens is paid to answer it\)\./,
+    "the preamble keeps PR #283's QUESTIONS.md pointer",
+  )
+
+  // 2 — step (2) asks what REVIEWER.md's procedure asks: the WHOLE repo, every other
+  // site, each in full
+  assert.match(reviewer, /search the WHOLE repo for every other site that\s+makes the same decision\.\s+Read each site in full, not just the hunk\./, "REVIEWER.md still asks for the whole-repo twin hunt — if that changes, the preamble must change with it")
+  assert.match(preamble, /\(2\) for each decision the diff changes, search the WHOLE repo for every other site that makes the same decision and read each site in full;/)
+  assert.doesNotMatch(preamble, /check only the repo sites/, "(2) must not read as \"only the diffed lines\"")
+
+  // 3 — the off-limits clause is TRUE: the review's own files are allowed, and every
+  // place outside the repo the preamble sends the reader to is one of them
+  assert.match(preamble, /Do not read the harness's hooks or anything outside the repo, your own unit dir, and this review's own files under (\.\.\/\.\.\/data\/); if a permission is denied, continue without it\./)
+  assert.doesNotMatch(preamble, /anything outside the repo and your own unit dir/)
+  const allowed = /this review's own files under (\.\.\/\.\.\/data\/);/.exec(preamble)?.[1]
+  assert.ok(allowed, "the clause names the one place outside the repo that is allowed")
+  const sentTo = [...new Set([...preamble.matchAll(/\.\.\/\.\.\/data\/[^\s,;)"']+/g)].map((m) => m[0].replace(/\.$/, "")))]
+  for (const must of ["../../data/REVIEWER.md", "../../data/INVARIANTS.md", "../../data/QUESTIONS.md", "../../data/review/diff.patch", "../../data/review/order-<your-id>.txt"]) {
+    assert.ok(sentTo.includes(must), `the preamble sends the reader to ${must}`)
+  }
+  for (const p of sentTo) {
+    assert.ok(p.startsWith(allowed!), `${p} is inside the allowed place — the preamble never sends the reader somewhere it forbids`)
   }
 })
