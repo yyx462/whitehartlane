@@ -9,7 +9,8 @@ whl review <repo> --base main --head feat --from opencode:<sid>
 The review is a **whl program** (this template, materialized by the
 door): fresh reviewer minds hunt aggressively, then every blocking
 finding must survive a mechanical proof. Acceptance merges; rejection
-splits the feedback by responsible worker and hands it back.
+hands back ONE FIX LIST — the blocked findings grouped one item per
+root cause.
 
 The design distills what the strong teams converged on (research in
 the session behind this template; receipts: Anthropic's /code-review
@@ -48,6 +49,12 @@ divide (gate)   DETERMINISTIC broadcast (2026-11-05, the owner's ruling:
                 (no trace -> feedback/author.md). No pane, no tokens, no
                 deadline. Broadcast: every party gets every finding —
                 one fixer reads it all anyway (the owner's receipt).
+                The findings travel as ONE FIX LIST
+                (data/review/fix-plan.json, hooks/lib/cluster.mjs): an
+                item per root cause — the stop rule's bucket, one
+                file + one 40-line window — worst first, carrying
+                every finding it merged; verdict.json keeps each
+                finding on its own.
 merge (gate)     accept → MERGE_CMD (or local git --no-ff). reject →
                  exit 1: the chain fails HONESTLY, the wake says why.
                  The one deliberately cold verdict.

@@ -222,8 +222,9 @@ export function createDriver(deps: DriverDeps = {}) {
     },
     stop(why: string): void {
       if (timer) clearInterval(timer)
-      releaseDriver(pid)
+      // the last line first: "no claim" is what every reader takes for "the driver is gone"
       log(`driver down — ${why}`)
+      releaseDriver(pid)
       process.exit(0)
     },
   }

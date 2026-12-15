@@ -13,11 +13,31 @@ export type Unit = { id: string; brief: string }
 
 export type Grade = { pass: boolean; row: string; fault?: "grade-fault" }
 
+// Supported worker kinds — ONE canonical list (INV-3). Any kind herdr
+// can spawn (plus dry-run "mock") is admitted here and handled honestly
+// by AgentHost.
+export const WORKER_KINDS = [
+  "opencode",
+  "pi",
+  "claude",
+  "codex",
+  "gemini",
+  "agy",
+  "cursor",
+  "mock",
+] as const
+
+export type WorkerKind = (typeof WORKER_KINDS)[number]
+
+export function isWorkerKind(value: string): value is WorkerKind {
+  return (WORKER_KINDS as readonly string[]).includes(value)
+}
+
 export type Hooks = {
   units: () => Unit[]
   grade: (unit: Unit) => Grade
   counts: (rows: CountRow[]) => Record<string, number>
-  workerKind: "opencode" | "pi" | "mock"
+  workerKind: WorkerKind
 }
 
 // A scorecard row (issue #120): `pass` rides along so a counts hook —
@@ -417,7 +437,7 @@ export function gradePlanFromStages(stages: Stage[]): Map<string, GradePlan> {
 }
 
 export type Manifest = {
-  workflow: { name: string; worker_kind: "opencode" | "pi" | "mock"; slots?: number; model?: string; spur_id?: string; drain_timeout_ms?: number; canary?: boolean; retry?: number; settle_mode?: "marker" | "status-first"; fallback_ladder?: boolean; stall_ms?: number; born_ms?: number; deadline_s?: number }
+  workflow: { name: string; worker_kind: WorkerKind; slots?: number; model?: string; spur_id?: string; drain_timeout_ms?: number; canary?: boolean; retry?: number; settle_mode?: "marker" | "status-first"; fallback_ladder?: boolean; stall_ms?: number; born_ms?: number; deadline_s?: number }
   // ADR 0014: hooks.units is refused at load, never set; the field stays
   // only for coworker-run's legacy-toml warning (that file's concern)
   hooks: { units?: string; grade?: string; counts?: string; verdict?: string }
@@ -552,9 +572,9 @@ export function loadManifest(taskDir: string, warn?: (message: string) => void):
   }
   const name = str(workflow.name, "workflow.name")
   const workerKind = str(workflow.worker_kind, "workflow.worker_kind")
-  if (workerKind !== "opencode" && workerKind !== "pi" && workerKind !== "mock") {
+  if (!isWorkerKind(workerKind)) {
     throw new HookError(
-      `workflow.worker_kind must be opencode, pi, or mock (dry-run: no agent is born; checks/gates/grades still fire): ${workerKind}`,
+      `workflow.worker_kind must be one of ${WORKER_KINDS.join(", ")} (mock = dry-run: no agent is born; checks/gates/grades still fire): ${workerKind}`,
     )
   }
   let slots: number | undefined
