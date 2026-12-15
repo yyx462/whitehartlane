@@ -1,0 +1,13 @@
+#!/usr/bin/env -S node --experimental-strip-types
+// The driver door — the node's only hands, and the only writer of what
+// is alive on it. Long-lived by design: it outlives every job, so a kill
+// never waits on the job's own program being alive.
+// Starts, claims its home (a start on a home a live driver already holds
+// exits at once), then loops: renew the claim, drain node-work/, age old
+// answers. Its log is <home>/driver.log; SIGTERM stops it.
+// Plain JS on purpose: this file has no extension, so Node will not
+// type-strip it.
+// Usage: bin/driver
+import { createDriver } from "../src/driver/driver.ts"
+
+if (!createDriver().start()) process.exit(0)
