@@ -591,10 +591,11 @@ export function wakeFirstMate(
   } catch {
     /* the trace event below still books the wake */
   }
-  // ADR 0007 stage 3 — a rail spawner is a process, not a conversation:
-  // no pane holds it and no doorbell serves it. The durable wake.json
-  // IS the receipt the parent rail polls; delivery stays "queued".
-  const railSpawner = job.spawner.tool === "rail"
+  // ADR 0007 stage 3 — a rail or wait spawner is a process, not a
+  // conversation: no pane holds it and no doorbell serves it. The
+  // durable wake.json IS the receipt the commissioning process watches;
+  // delivery stays "queued".
+  const railSpawner = job.spawner.tool === "rail" || job.spawner.tool === "wait"
   // the rung trace: every attempt — taken, refused, skipped — lands on
   // the woke record, the session trail, and the job's orchestrator.log,
   // so a doorbell wake explains itself after the fact

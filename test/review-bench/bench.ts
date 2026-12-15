@@ -7,6 +7,7 @@ import { basename, dirname, join, normalize, relative, resolve } from "node:path
 import { fileURLToPath } from "node:url"
 import { parse as parseToml } from "smol-toml"
 import { readTrace, sumUnitTokens } from "../../src/adapters/trace.ts"
+import { clusterBlocked } from "../../templates/pr-review/hooks/lib/cluster.mjs"
 import { CANNED, MINDS, type Spec } from "./scripted/index.ts"
 
 const HERE = import.meta.dirname
@@ -204,6 +205,7 @@ export type CaseScore = {
   coverage: number | null
   blocked: number
   dups: number
+  fix_items: number
   extra: number
   false_positives: number | null
   advisories: number
@@ -222,6 +224,7 @@ export type Aggregate = {
   verdict_accuracy: number | null
   false_positives: number | null
   dup_ratio: number | null
+  fix_items_total: number
   unkeyed: number
   advisory_mean: number | null
   wall_p50: number | null
@@ -260,7 +263,7 @@ export function nearestKey(finding: Finding, keys: KeyDefect[]): number {
   return best
 }
 
-export function scoreCase(kase: Case, verdict: Verdict | null, timing: Timing = NO_TIMING, extra: { verdict?: VerdictWord; why?: string; roster?: string[]; jid?: string; run_dir?: string } = {}): CaseScore {
+export function scoreCase(kase: Case, verdict: Verdict | null, timing: Timing = NO_TIMING, extra: { verdict?: VerdictWord; why?: string; roster?: string[]; jid?: string; run_dir?: string; fix_items?: number } = {}): CaseScore {
   const blocked = verdict?.blocked ?? []
   const assigned = new Array<number>(kase.key.length).fill(0)
   let onKey = 0
@@ -286,6 +289,8 @@ export function scoreCase(kase: Case, verdict: Verdict | null, timing: Timing = 
     coverage: kase.key.length ? hits / kase.key.length : null,
     blocked: blocked.length,
     dups: onKey - hits,
+    // the fix list the fixer is handed: the plan the round wrote, else what the rail's own rule makes of the verdict
+    fix_items: extra.fix_items ?? clusterBlocked(blocked).length,
     extra: extraN,
     false_positives: kase.source === "control" ? extraN : null,
     advisories: verdict?.advisory?.length ?? 0,
@@ -320,6 +325,7 @@ export function aggregateOf(cases: CaseScore[]): Aggregate {
     verdict_accuracy: cases.length ? cases.filter((c) => c.verdict_ok).length / cases.length : null,
     false_positives: control.length ? sum(control.map((c) => c.extra)) : null,
     dup_ratio: hits ? dups / hits : null,
+    fix_items_total: sum(cases.map((c) => c.fix_items)),
     unkeyed: sum(cases.filter((c) => c.source === "history").map((c) => c.extra)),
     advisory_mean: reviewed.length ? sum(reviewed.map((c) => c.advisories)) / reviewed.length : null,
     wall_p50: rank(walls, 50),
@@ -360,7 +366,7 @@ export function compareResults(a: Result, b: Result, opts: { release?: boolean }
   if (idsA !== idsB) return refuse(`different case sets (a [${idsA}], b [${idsB}])`)
   if (opts.release && a.split !== "holdout") return refuse(`not a release gate: ${a.split} split`)
 
-  const whole = new Set(["dups", "unkeyed", "tok_in", "tok_out"])
+  const whole = new Set(["dups", "fix_items_total", "unkeyed", "tok_in", "tok_out"])
   const lines: string[] = []
   const fails: string[] = []
   const shown = (metric: string, n: number | null): string => (n === null ? "n/a" : whole.has(metric) ? String(n) : n.toFixed(3))
@@ -378,7 +384,7 @@ export function compareResults(a: Result, b: Result, opts: { release?: boolean }
   }
   lines.push(`${"metric".padEnd(17)}${`a · ${a.lane}`.padStart(11)}${`b · ${b.lane}`.padStart(11)}   gate`)
   for (const m of GATED) row(m, a.aggregate[m], b.aggregate[m], "gate")
-  for (const m of ["dup_ratio", "advisory_mean", "tok_in", "tok_out", "wall_p90"] as const) row(m, a.aggregate[m], b.aggregate[m], "watch")
+  for (const m of ["dup_ratio", "advisory_mean", "tok_in", "tok_out", "wall_p90", "fix_items_total"] as const) row(m, a.aggregate[m], b.aggregate[m], "watch")
   row("dups", sum(a.cases.map((c) => c.dups)), sum(b.cases.map((c) => c.dups)), "watch")
   for (const m of ["unkeyed", "wall_p50", "wall_max"] as const) row(m, a.aggregate[m], b.aggregate[m], "info")
   if (GATED.some((m) => a.aggregate[m] === null || b.aggregate[m] === null)) {
@@ -611,7 +617,13 @@ function rosterOf(runDir: string): string[] {
     .filter((x): x is string => typeof x === "string")
 }
 
-type RunState = { verdict: Verdict | null; outcome: string | null; roster: string[]; timing: Timing }
+type RunState = { verdict: Verdict | null; outcome: string | null; roster: string[]; timing: Timing; fix_items: number | null }
+// the round's own fix plan counts only when it carries this verdict's blocked findings exactly — a plan another round left behind is not this round's fix list
+const planItems = (plan: unknown, blocked: Finding[] | undefined): number | null => {
+  if (!Array.isArray(plan) || !blocked) return null
+  const ids = (xs: unknown[]) => JSON.stringify(xs.map(String).sort())
+  return ids(plan.flatMap((it) => (it as { findings?: unknown[] }).findings ?? [])) === ids(blocked.map((b) => b.id)) ? plan.length : null
+}
 export function readRunDir(runDir: string): RunState {
   const data = join(runDir, "data", "review")
   const merges = lines(join(data, "merge.json")).flatMap((l) => {
@@ -621,17 +633,19 @@ export function readRunDir(runDir: string): RunState {
       return []
     }
   })
+  const verdict = json(join(data, "verdict.json")) as Verdict | null
   return {
-    verdict: json(join(data, "verdict.json")) as Verdict | null,
+    verdict,
     outcome: merges.length ? (merges[merges.length - 1].outcome ?? null) : null,
     roster: rosterOf(runDir),
     timing: timingOf(runDir),
+    fix_items: planItems(json(join(data, "fix-plan.json")), verdict?.blocked),
   }
 }
 const asWord = (outcome: string | null | undefined): VerdictWord | undefined => (outcome === "accept" || outcome === "reject" || outcome === "refused" ? outcome : undefined)
 export function scoreRunDir(kase: Case, runDir: string, extra: { jid?: string; why?: string } = {}): CaseScore {
   const state = readRunDir(runDir)
-  return scoreCase(kase, state.verdict, state.timing, { verdict: asWord(state.outcome), roster: state.roster, jid: extra.jid, run_dir: runDir, why: extra.why })
+  return scoreCase(kase, state.verdict, state.timing, { verdict: asWord(state.outcome), roster: state.roster, jid: extra.jid, run_dir: runDir, why: extra.why, fix_items: state.fix_items ?? undefined })
 }
 
 export function jobRow(jobsOut: string, jid: string): { state: string; dir: string } | null {
@@ -939,7 +953,7 @@ const cell = (n: number | boolean | null | undefined, d = 3): string => (n === n
 
 function formatScore(result: Result): string {
   const a = result.aggregate
-  const head = ["case", "verdict", "ok", "key", "hits", "coverage", "blocked", "dups", "extra", "false_pos", "advisories", "wall_min", "lens_min"]
+  const head = ["case", "verdict", "ok", "key", "hits", "coverage", "blocked", "dups", "fix_items", "extra", "false_pos", "advisories", "wall_min", "lens_min"]
   const rows = result.cases.map((c) => [
     c.id,
     c.verdict,
@@ -949,6 +963,7 @@ function formatScore(result: Result): string {
     cell(c.coverage, 2),
     String(c.blocked),
     String(c.dups),
+    String(c.fix_items),
     String(c.extra),
     cell(c.false_positives, 0),
     String(c.advisories),
@@ -961,7 +976,7 @@ function formatScore(result: Result): string {
     ...(whys.length ? ["", "why:", ...whys] : []),
     "",
     `lane ${result.lane} · split ${result.split} · pool ${result.pool_hash.slice(0, 12)} · model ${result.model ?? "-"} · whl ${result.whl_commit.slice(0, 12)}${result.whl_dirty ? " (DIRTY — uncommitted rail changes)" : ""} · n ${a.n}`,
-    `coverage ${cell(a.coverage)} · verdict_accuracy ${cell(a.verdict_accuracy)} · false_positives ${cell(a.false_positives, 0)} · dup_ratio ${cell(a.dup_ratio)} · unkeyed ${a.unkeyed} · advisory_mean ${cell(a.advisory_mean, 2)}`,
+    `coverage ${cell(a.coverage)} · verdict_accuracy ${cell(a.verdict_accuracy)} · false_positives ${cell(a.false_positives, 0)} · dup_ratio ${cell(a.dup_ratio)} · fix_items_total ${a.fix_items_total} · unkeyed ${a.unkeyed} · advisory_mean ${cell(a.advisory_mean, 2)}`,
     `wall_min p50 ${cell(a.wall_p50, 1)} · p90 ${cell(a.wall_p90, 1)} · max ${cell(a.wall_max, 1)} · under_10_share ${cell(a.under_10_share, 2)} · tok_in ${cell(a.tok_in, 0)} · tok_out ${cell(a.tok_out, 0)}`,
     ...(a.wall_p50 === null ? ["(no wall time in this lane: scripted or canned verdicts are not the rail's speed)"] : []),
   ].join("\n")

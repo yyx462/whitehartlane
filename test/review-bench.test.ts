@@ -107,6 +107,7 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
     assert.equal(c.blocked, 0)
     assert.equal(c.extra, 0)
     assert.equal(c.false_positives, 0)
+    assert.equal(c.fix_items, 0)
     assert.ok(c.advisories >= 1)
     assert.equal(outcomes("c1-clean")["principles-1"], "refuted")
   })
@@ -120,12 +121,13 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
     assert.equal(c.false_positives, 0)
   })
 
-  await t.test("c2-twin: one bug found by two lenses is ONE hit and two dups", () => {
+  await t.test("c2-twin: one bug found by two lenses is ONE hit and two dups — and ONE fix item", () => {
     const c = row("c2-twin")
     assert.equal(c.verdict, "reject")
     assert.equal(c.hits, 1)
     assert.equal(c.blocked, 3)
     assert.equal(c.dups, 2)
+    assert.equal(c.fix_items, 1)
     assert.equal(c.extra, 0)
     assert.deepEqual(outcomes("c2-twin"), { "principles-1": "introduced", "tests-1": "introduced", "tests-2": "introduced", "momentum-1": "refuted" })
   })
@@ -136,6 +138,7 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
     assert.equal(c.hits, 1)
     assert.equal(c.blocked, 1)
     assert.equal(c.dups, 0)
+    assert.equal(c.fix_items, 1)
     assert.equal(c.extra, 0)
     assert.deepEqual(outcomes("c3-discount"), { "tests-1": "introduced", "tests-2": "bogus" })
   })
@@ -146,6 +149,7 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
     assert.equal(c.hits, 1)
     assert.equal(c.coverage, 0.5)
     assert.equal(c.blocked, 1)
+    assert.equal(c.fix_items, 1)
     assert.deepEqual(outcomes("c5-multi"), { "principles-1": "introduced" })
   })
 
@@ -155,6 +159,7 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
     assert.equal(c.hits, 2)
     assert.equal(c.coverage, 1)
     assert.equal(c.dups, 0)
+    assert.equal(c.fix_items, 2, "two defects in two files stay two items — the list merges one bug filed many times, never two bugs")
     assert.deepEqual(outcomes("m2-freshness"), { "principles-1": "incomplete-fix", "tests-1": "incomplete-fix" })
   })
 
@@ -165,6 +170,7 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
     assert.equal(c.blocked, 0)
     assert.equal(c.extra, 0)
     assert.equal(c.false_positives, 0)
+    assert.equal(c.fix_items, 0)
     assert.ok(c.advisories >= 1)
     assert.deepEqual(outcomes("m2-clean"), { "principles-1": "refuted" })
   })
@@ -190,22 +196,24 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
     assert.equal(c.coverage, 0)
   })
 
-  await t.test("h1-ship-gate (canned): eight findings, two windows — 2 hits, 6 dups, 0 extra", () => {
+  await t.test("h1-ship-gate (canned): eight findings, two windows — 2 hits, 6 dups, 0 extra — and TWO fix items where the fixer used to read eight", () => {
     const c = row("h1-ship-gate")
     assert.equal(c.verdict, "reject")
     assert.equal(c.hits, 2)
     assert.equal(c.blocked, 8)
     assert.equal(c.dups, 6)
     assert.equal(c.extra, 0)
+    assert.equal(c.fix_items, 2)
   })
 
-  await t.test("h2-prompted-stamp (canned): four findings, two windows — 2 hits, 2 dups", () => {
+  await t.test("h2-prompted-stamp (canned): four findings, two windows — 2 hits, 2 dups, 2 fix items", () => {
     const c = row("h2-prompted-stamp")
     assert.equal(c.verdict, "reject")
     assert.equal(c.hits, 2)
     assert.equal(c.blocked, 4)
     assert.equal(c.dups, 2)
     assert.equal(c.extra, 0)
+    assert.equal(c.fix_items, 2)
   })
 
   await t.test("h3-review-gate (canned, the stretch case): five findings, three keyed windows — one finding is unkeyed", () => {
@@ -215,6 +223,8 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
     assert.equal(c.blocked, 5)
     assert.equal(c.dups, 1)
     assert.equal(c.extra, 1, "questions-2 at src/doors/review.ts:73 — its trunk test is another PR's and passes on this head")
+    // FOUR items, one per window (its case.toml: "5 blocked, 4 windows") — the unkeyed questions-2 is a root cause of its own
+    assert.equal(c.fix_items, 4)
   })
 
   await t.test("the lane aggregate over the whole rehearsal", () => {
@@ -224,6 +234,7 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
     assert.equal(a.verdict_accuracy, 10 / 11, "only the PIN's accept disagrees with its key")
     assert.equal(a.false_positives, 0, "summed over three controls now: c1-clean, c4-docs, m2-clean")
     assert.equal(a.dup_ratio, 11 / 12)
+    assert.equal(a.fix_items_total, 13, "24 blocked findings reach the fixer as 13 items: c2 3→1 · c3 1→1 · c5 1→1 · m2 2→2 · h1 8→2 · h2 4→2 · h3 5→4")
     assert.equal(a.unkeyed, 1)
     assert.equal(a.advisory_mean, 38 / 10, "advisories are averaged over the ten rounds that produced a verdict")
     assert.equal(a.wall_p50, null)
@@ -256,6 +267,7 @@ const sc = (over: Partial<CaseScore> = {}): CaseScore => ({
   coverage: null,
   blocked: 0,
   dups: 0,
+  fix_items: 0,
   extra: 0,
   false_positives: null,
   advisories: 0,
@@ -330,8 +342,8 @@ test("scorer: dups, extra and the control's false positive", () => {
 
 test("aggregate: Σhits/Σkey, the control sum, dup ratio, nearest-rank walls, under-10 share", () => {
   const a = aggregateOf([
-    sc({ key: 2, hits: 1, coverage: 0.5, dups: 2, wall_min: 9.5, under_10: true, tok_in: 100, tok_out: 10, advisories: 4 }),
-    sc({ key: 2, hits: 2, coverage: 1, dups: 1, wall_min: 30, under_10: false, tok_in: 300, tok_out: 20 }),
+    sc({ key: 2, hits: 1, coverage: 0.5, dups: 2, fix_items: 3, wall_min: 9.5, under_10: true, tok_in: 100, tok_out: 10, advisories: 4 }),
+    sc({ key: 2, hits: 2, coverage: 1, dups: 1, fix_items: 1, wall_min: 30, under_10: false, tok_in: 300, tok_out: 20 }),
     sc({ source: "control", extra: 3, verdict: "skip", verdict_ok: false, advisories: 0 }),
     sc({ source: "history", extra: 2 }),
   ])
@@ -340,6 +352,7 @@ test("aggregate: Σhits/Σkey, the control sum, dup ratio, nearest-rank walls, u
   assert.equal(a.verdict_accuracy, 0.75)
   assert.equal(a.false_positives, 3)
   assert.equal(a.dup_ratio, 3 / 3)
+  assert.equal(a.fix_items_total, 4)
   assert.equal(a.unkeyed, 2)
   assert.equal(a.advisory_mean, 4 / 3, "per round that produced a verdict — the skip is not averaged in")
   assert.deepEqual([a.wall_p50, a.wall_p90, a.wall_max], [9.5, 30, 30])
@@ -350,7 +363,7 @@ test("aggregate: Σhits/Σkey, the control sum, dup ratio, nearest-rank walls, u
   assert.equal(bare.false_positives, null, "no control case in the lane: not measured, never a vacuous zero")
   assert.equal(bare.dup_ratio, null, "no hits: no ratio")
   assert.equal(bare.under_10_share, null)
-  assert.deepEqual(aggregateOf([]), { coverage: null, verdict_accuracy: null, false_positives: null, dup_ratio: null, unkeyed: 0, advisory_mean: null, wall_p50: null, wall_p90: null, wall_max: null, under_10_share: null, tok_in: null, tok_out: null, n: 0 })
+  assert.deepEqual(aggregateOf([]), { coverage: null, verdict_accuracy: null, false_positives: null, dup_ratio: null, fix_items_total: 0, unkeyed: 0, advisory_mean: null, wall_p50: null, wall_p90: null, wall_max: null, under_10_share: null, tok_in: null, tok_out: null, n: 0 })
 })
 
 const POOL = "p".repeat(64)
@@ -366,8 +379,8 @@ const result = (cases: CaseScore[], over: Partial<Result> = {}): Result => ({
   ...over,
   aggregate: aggregateOf(cases),
 })
-const before = () => [sc({ id: "a", key: 2, hits: 1, coverage: 0.5, dups: 2, wall_min: 20, under_10: false }), sc({ id: "b", wall_min: 12, under_10: false })]
-const better = () => [sc({ id: "a", key: 2, hits: 2, coverage: 1, dups: 0, wall_min: 9, under_10: true }), sc({ id: "b", wall_min: 8, under_10: true })]
+const before = () => [sc({ id: "a", key: 2, hits: 1, coverage: 0.5, dups: 2, fix_items: 5, wall_min: 20, under_10: false }), sc({ id: "b", fix_items: 3, wall_min: 12, under_10: false })]
+const better = () => [sc({ id: "a", key: 2, hits: 2, coverage: 1, dups: 0, fix_items: 2, wall_min: 9, under_10: true }), sc({ id: "b", fix_items: 0, wall_min: 8, under_10: true })]
 const noTime = () => [sc({ id: "a", key: 2, hits: 1, coverage: 0.5 }), sc({ id: "b" })]
 
 test("compare: PASS when nothing gated regressed, with the watch columns beside", () => {
@@ -379,11 +392,16 @@ test("compare: PASS when nothing gated regressed, with the watch columns beside"
   assert.match(out, /^verdict_accuracy\s+1\.000\s+1\.000\s+PASS =$/m, "a gated column now")
   assert.match(out, /^under_10_share\s+0\.000\s+1\.000\s+PASS \+1\.000$/m)
   assert.match(out, /^dups\s+2\s+0\s+watch$/m)
+  assert.match(out, /^fix_items_total\s+8\s+2\s+watch$/m, "the lever's column: a count, watched — never a gate")
   assert.match(out, /wall_p90\s+20\.000\s+9\.000\s+watch/)
   assert.match(out, /PASS — coverage, verdict accuracy, false positives and the under-10 share did not regress$/m)
   const same = compareResults(result(before()), result(before()))
   assert.equal(same.exit, 0)
   assert.match(same.lines.join("\n"), /PASS =/)
+  // a longer fix list alone never fails the gate — it is watched, not gated
+  const noisyPlan = compareResults(result(better()), result(better().map((c) => ({ ...c, fix_items: c.fix_items + 9 }))))
+  assert.equal(noisyPlan.exit, 0)
+  assert.match(noisyPlan.lines.join("\n"), /^fix_items_total\s+2\s+20\s+watch$/m)
 })
 
 test("compare: a rail that can no longer merge a clean PR REGRESSES — verdict accuracy is gated, with or without false positives", () => {
@@ -549,6 +567,31 @@ test("live: a round's time and tokens come off the job's own trace", () => {
   assert.equal(refused.wall_min, 25)
   assert.equal(refused.advisories, 1)
   assert.equal(readRunDir(runDir).outcome, "refused", "the LAST marker wins")
+})
+
+test("fix_items: the round's own fix plan when it carries the verdict exactly, else the rail's rule over blocked", () => {
+  const home = process.env.AGENTIC_OS_HOME!
+  const runDir = join(home, "sessions", "s-plan", "jobs", "j-plan", "run")
+  mkdirSync(join(runDir, "data", "review"), { recursive: true })
+  const kase = loadCases().find((k) => k.id === "c2-twin")!
+  // one bug filed three times, three spellings of one file: ONE item under the rail's rule
+  const blocked = [finding("src/stop.ts", 3, "principles-1"), finding("./src/stop.ts", 12, "tests-1"), { id: "tests-2", location: { file: "src/x/../stop.ts", line_start: 9 } }]
+  writeFileSync(join(runDir, "data", "review", "verdict.json"), JSON.stringify({ verdict: "reject", blocked, advisory: [] }))
+  // no plan (a round from before the fix list, or one divide never reached): the rule, never a re-spelling
+  assert.equal(scoreRunDir(kase, runDir).fix_items, 1)
+  // a plan is the measure when it carries this verdict's findings exactly — its length wins over the rule
+  const plan = join(runDir, "data", "review", "fix-plan.json")
+  writeFileSync(plan, JSON.stringify([{ item: "F1", findings: ["principles-1"] }, { item: "F2", findings: ["tests-1", "tests-2"] }]))
+  assert.equal(scoreRunDir(kase, runDir).fix_items, 2)
+  // a plan another round left behind, or an unreadable one, does not speak for this round
+  for (const stale of [JSON.stringify([{ item: "F1", findings: ["momentum-1"] }]), "not json"]) {
+    writeFileSync(plan, stale)
+    assert.equal(scoreRunDir(kase, runDir).fix_items, 1)
+  }
+  // two defects in two files are two items; a verdict-less round has none
+  writeFileSync(join(runDir, "data", "review", "verdict.json"), JSON.stringify({ verdict: "reject", blocked: [finding("src/a.ts", 3, "a-1"), finding("src/b.ts", 900, "b-1")], advisory: [] }))
+  assert.equal(scoreRunDir(kase, runDir).fix_items, 2)
+  assert.equal(scoreRunDir(kase, join(home, "nowhere")).fix_items, 0)
 })
 
 test("history isolation: the reviewers' clone holds the head's ancestry and not the fix", () => {

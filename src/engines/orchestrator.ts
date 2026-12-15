@@ -1477,13 +1477,7 @@ export async function runOrchestrator(input: {
           }, SPAWN_RETRY_MS)
           timers.add(t)
         },
-        bookedWait:
-          input.bookedWait ??
-          (settleMode === "status-first"
-            ? // the receipt-backed wait-for DAG: a live child (no
-              // wake.json yet) owns the parent's silence
-              (unitId: string) => waitingOnLiveChild(input.taskDir, unitId)
-            : undefined),
+        bookedWait: input.bookedWait,
         settleMode,
         fallbackLadder,
         chain,

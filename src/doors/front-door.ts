@@ -53,7 +53,7 @@ export type Panes = {
 
 export function fanOutShepPlan(input: {
   cwd: string
-  workerKind: "opencode" | "pi"
+  workerKind: string
   units: Unit[]
 }): string[][] {
   const orch = [
