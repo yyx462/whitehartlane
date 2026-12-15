@@ -149,7 +149,7 @@ type LedgerRow = {
   /** the configured universe this decision trimmed within (absent on
    * rows whose project declared no roster — all four by definition) */
   universe?: Lens[]
-  action: "skip" | "review" | "override"
+  action: "skip" | "review" | "override" | "verify-fix"
   audit: boolean
   // the band that made the decision (absent on rows older than the
   // band table — they were all medium by definition)
@@ -157,6 +157,8 @@ type LedgerRow = {
   // the stop rule's fact beside an override (absent on older rows):
   // eligible / not-eligible + the measured why
   stop?: string
+  // a verified fix's receipt beside its row (absent on every other row)
+  note?: string
 }
 
 export function appendLedgerRow(row: Omit<LedgerRow, "ts">, path = ledgerPath()): void {

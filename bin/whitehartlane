@@ -26,6 +26,7 @@ import { gateReceipt, LENSES, runGate, shipConfigOf, gateFeatures, appendLedgerR
 import { ghPrComment, q, resolveCaller, spawnSupervisor, supervisorBrief } from "../src/doors/ship-supervisor.ts"
 import { killLogPath, sweepZombies } from "../src/doors/watcher-sweep.ts"
 import { overruleComment, shipCheck, verdictsForBranch, verdictsForHead } from "../src/doors/ship.ts"
+import { fixTarget, verifiedFixComment, verifyFix as verifyRepros } from "../src/doors/verify-fix.ts"
 import { stopConfigOf, stopEligibility } from "../src/doors/stop-rule.ts"
 import { refreshWait } from "../src/doors/refresh.ts"
 import { defaultRunner, jsonAt } from "../src/doors/runners.ts"
@@ -854,11 +855,23 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     }
     const sFlags = new Set(["--pr", "--head", "--base", "--overrule", "--merge-cmd", "--by"])
     const sRepo = sArgs.find((a, i) => i === 0 || (a && !a.startsWith("-") && !sFlags.has(sArgs[i - 1])))
-    const usage = () => {
-      console.error("usage: whitehartlane ship <repo> --pr <n> --overrule <file.json> [--base <trunk>] [--head <ref>] [--merge-cmd <cmd>] [--by <who>]")
-      console.error("       the overrule file: { \"<finding-id>\": \"one line why\", … } — every blocked finding answered")
+    const verifyFix = sArgs.includes("--verify-fix")
+    const usageText = [
+      "usage: whitehartlane ship <repo> --pr <n> (--overrule <file.json> | --verify-fix) [--base <trunk>] [--head <ref>] [--merge-cmd <cmd>] [--by <who>]",
+      "       the overrule file: { \"<finding-id>\": \"one line why\", … } — every blocked finding answered",
+      "       --verify-fix: a head NEWER than the last reject — every blocked finding's own repro must pass on it (twice, on a detached checkout); the fix commits are not re-reviewed",
+    ].join("\n")
+    if (sArgs.includes("--help") || sArgs.includes("-h")) {
+      console.log(usageText)
+      return
     }
-    if (!sRepo || !sVal("pr") || !sVal("overrule")) {
+    const usage = () => console.error(usageText)
+    if (sVal("overrule") && verifyFix) {
+      console.error("ship: --overrule and --verify-fix are two doors — pass one")
+      process.exitCode = 2
+      return
+    }
+    if (!sRepo || !sVal("pr") || (!sVal("overrule") && !verifyFix)) {
       usage()
       process.exitCode = 2
       return
@@ -900,8 +913,21 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     // repoRounds counts HEADS, not rows (momentum-9201's twin seat):
     // the caller fed the verdict-row count, so a re-levy at unchanged
     // bytes still opened the override through the repoRounds door.
-    const repoRounds = new Set(verdictsForBranch(repoAbs, headSha, { base: baseSha }).map((r) => r.verdict.head)).size
-    const check = shipCheck({ headSha, overruleFile: sVal("overrule"), rounds, repoRounds, minRounds: stopCfg.minRounds })
+    const branch = verdictsForBranch(repoAbs, headSha, { base: baseSha })
+    const repoRounds = new Set(branch.map((r) => r.verdict.head)).size
+    // --verify-fix is the other door: a fix no next round can judge
+    // ships on its own proof — every blocked finding's repro passes on
+    // the new head (src/doors/verify-fix.ts) — then the same guards
+    let check, stop
+    if (verifyFix) {
+      const target = fixTarget(repoAbs, headSha, branch)
+      if (target.ok) console.log(`ship: verifying fix — ${target.verdict.blocked.length} blocked finding(s) of the last verdict, their repros re-run on ${headSha.slice(0, 12)} (detached checkout)`)
+      const verified = target.ok ? verifyRepros({ repo: repoAbs, headSha, verdict: target.verdict, verdictPath: target.path }) : target
+      if (verified.degraded) console.error(`ship: ${verified.degraded}`)
+      check = verified.ok && target.ok ? { ok: true, verdict: target.verdict, passes: verified.passes } : verified
+    } else {
+      check = shipCheck({ headSha, overruleFile: sVal("overrule"), rounds, repoRounds, minRounds: stopCfg.minRounds })
+    }
     if (!check.ok) {
       console.error(`ship: ${check.why}`)
       process.exitCode = check.code
@@ -914,12 +940,13 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     // owner is sovereign either way — but it is recorded beside the
     // override forever: eligible overrules and stubborn overrules are
     // distinguishable in the ledger (the honesty trail)
-    const branchVerdicts = verdictsForBranch(repoAbs, headSha, { base: baseSha })
-    const stop = stopEligibility(
-      branchVerdicts.slice().reverse().map((h) => h.verdict.blocked),
-      stopCfg,
-    )
-    console.log(`ship: the gate's stop rule — ${stop.why}`)
+    if (!verifyFix) {
+      stop = stopEligibility(
+        branch.slice().reverse().map((h) => h.verdict.blocked),
+        stopCfg,
+      )
+      console.log(`ship: the gate's stop rule — ${stop.why}`)
+    }
     // THE BASE'S HALF (principles-45 / questions-34): this door is a
     // SECOND merge site, and until now it kept only the HEAD half of
     // merge.sh's drift guards — a base that moved during the review
@@ -983,13 +1010,15 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     } catch {
       prHead = ""
     }
-    const judgedSha = check.verdict.head ?? headSha
+    const judgedSha = verifyFix ? headSha : (check.verdict.head ?? headSha)
     if (prHead !== judgedSha) {
-      console.error(`ship: the PR is at ${prHead.slice(0, 12) || "(unverifiable)"} but the verdict judged ${judgedSha.slice(0, 12)} — bytes no verdict judged would ride the override. Re-review the moved head, then ship.`)
+      console.error(verifyFix
+        ? `ship: the PR is at ${prHead.slice(0, 12) || "(unverifiable)"} but the repros passed on ${judgedSha.slice(0, 12)} — bytes nothing verified would ride the merge; re-verify the moved head`
+        : `ship: the PR is at ${prHead.slice(0, 12) || "(unverifiable)"} but the verdict judged ${judgedSha.slice(0, 12)} — bytes no verdict judged would ride the override. Re-review the moved head, then ship.`)
       process.exitCode = 1
       return
     }
-    const mergeCmd = sVal("merge-cmd") ?? `gh pr merge ${pr} --merge --subject "pr-review: override-merge (#${pr})"`
+    const mergeCmd = sVal("merge-cmd") ?? `gh pr merge ${pr} --merge --subject "pr-review: ${verifyFix ? "verified-fix" : "override"}-merge (#${pr})"`
     try {
       execFileSync("sh", ["-c", mergeCmd], { cwd: repoAbs, encoding: "utf8", timeout: 120_000 })
     } catch (err) {
@@ -1013,13 +1042,25 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
       hot: ledgerRow.hotFiles,
       ps: null,
       roster: [],
-      action: "override",
+      action: verifyFix ? "verify-fix" : "override",
       audit: false,
       // the stop rule's fact beside the override (2026-11-01): eligible
       // overrules and against-the-rule overrules stay distinguishable
-      stop: stop.why,
+      stop: stop?.why,
+      ...(verifyFix ? { note: `verified fix — ${check.passes.length} of ${check.passes.length} findings resolved by their own repros; the fix commits were not re-reviewed` } : {}),
     })
-    const c = ghPrComment(pr, repoAbs, overruleComment({ pr, verdict: check.verdict, overrules: check.overrules, by, stop: stop.why }))
+    const c = ghPrComment(
+      pr,
+      repoAbs,
+      verifyFix
+        ? verifiedFixComment({ pr, verdict: check.verdict, headSha, by, passes: check.passes })
+        : overruleComment({ pr, verdict: check.verdict, overrules: check.overrules, by, stop: stop.why }),
+    )
+    if (verifyFix) {
+      if (!c.ok) console.error(`ship: merged, but the verified-fix receipt did not reach PR #${pr} (${c.out.split("\n")[0]}) — the ledger row stands; post the receipt by hand`)
+      console.log(`ship: PR #${pr} merged — verified fix: ${check.passes.length} of ${check.passes.length} finding(s) resolved by their own repros (the fix commits were not re-reviewed), receipt ${c.ok ? "on the PR" : "not delivered"}, ledger row written`)
+      return
+    }
     if (!c.ok) {
       console.error(`ship: merged, but the overrule receipt did not reach PR #${pr} (${c.out.split("\n")[0]}) — the ledger row stands; post the receipt by hand`)
       console.log(`ship: PR #${pr} merged under override — ${Object.keys(check.overrules).length} finding(s) overruled (round ${check.rounds}), receipt not delivered, ledger row written`)
