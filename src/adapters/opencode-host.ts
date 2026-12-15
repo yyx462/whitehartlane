@@ -113,7 +113,8 @@ export class OpenCodeHost implements AgentHost {
       }
     }
     if (spec.resumeSession) {
-      if (spec.kind === "claude") tail.push("--resume", spec.resumeSession)
+      if (spec.kind === "claude" || spec.kind === "grok") tail.push("--resume", spec.resumeSession)
+      else if (spec.kind === "agy") tail.push("--conversation", spec.resumeSession)
       else tail.push("--session", spec.resumeSession)
     }
     const startArgs = tail.length ? ["--", ...tail] : []

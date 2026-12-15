@@ -24,6 +24,7 @@ export const WORKER_KINDS = [
   "gemini",
   "agy",
   "cursor",
+  "grok",
   "mock",
 ] as const
 

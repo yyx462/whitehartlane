@@ -14,11 +14,15 @@ import { randomBytes } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs"
 import { basename, join, resolve } from "node:path"
 import { readChildWake, type ChildWake } from "../adapters/levy.ts"
+import { isShowMode, SHOW_MODES, type ShowMode } from "../adapters/hc-host.ts"
 import { homeRoot, loadJob, pidAlive, type JobRecord, type SpawnerPointer } from "../adapters/store.ts"
 import { isWorkerKind, WORKER_KINDS, type WorkerKind } from "./hooks.ts"
 import { spawnerFromArgs } from "./run.ts"
 
 const DELIVERABLE_SAFE = /^[A-Za-z0-9._-]+$/
+
+export const DEFAULT_SPAWN_MODEL = "zhipuai-coding-plan/glm-5.3-flash"
+const GLM_DEFAULT_AGENTS = new Set<WorkerKind>(["opencode", "pi"])
 
 export function parseDurationSeconds(raw: string): number | null {
   const trimmed = raw.trim()
@@ -50,6 +54,8 @@ export type SpawnArgs = {
   deliverable: string
   deadlineS?: number
   extraRoots: string[]
+  show?: ShowMode
+  runtime?: "hc" | "herdr"
   spawner: SpawnerPointer | null
   wait: boolean
   unattended: boolean
@@ -175,6 +181,24 @@ export function parseSpawnArgs(
     return { ok: false, why: "spawn: --root requires a directory path" }
   }
 
+  const showFlag = takeFlag(args, "--show")
+  let show: ShowMode | undefined
+  if (showFlag.present) {
+    if (!showFlag.value || !isShowMode(showFlag.value)) {
+      return { ok: false, why: `spawn: --show must be one of ${SHOW_MODES.join(", ")}: ${showFlag.value ?? ""}` }
+    }
+    show = showFlag.value
+  }
+
+  const runtimeFlag = takeFlag(args, "--runtime")
+  let runtime: "hc" | "herdr" | undefined
+  if (runtimeFlag.present) {
+    if (runtimeFlag.value !== "hc" && runtimeFlag.value !== "herdr") {
+      return { ok: false, why: `spawn: --runtime must be hc or herdr: ${runtimeFlag.value ?? ""}` }
+    }
+    runtime = runtimeFlag.value
+  }
+
   const fromIdx = args.indexOf("--from")
   const spawner = spawnerFromArgs(args, opts.env ?? process.env)
   if (fromIdx !== -1 && !spawner) {
@@ -194,6 +218,7 @@ export function parseSpawnArgs(
     }
   }
 
+  const model = modelFlag.value ?? (GLM_DEFAULT_AGENTS.has(rawAgent) ? DEFAULT_SPAWN_MODEL : undefined)
   return {
     ok: true,
     value: {
@@ -201,10 +226,12 @@ export function parseSpawnArgs(
       task,
       cwd,
       ...(nameFlag.value ? { name: nameFlag.value } : {}),
-      ...(modelFlag.value ? { model: modelFlag.value } : {}),
+      ...(model ? { model } : {}),
       deliverable,
       ...(deadlineS !== undefined ? { deadlineS } : {}),
       extraRoots: rootsFlag.values.map((r) => resolve(cwd, r)),
+      ...(show ? { show } : {}),
+      ...(runtime ? { runtime } : {}),
       spawner,
       wait,
       unattended,
