@@ -61,6 +61,17 @@ export function parseHcStatus(stdout: string): AgentStatus {
   }
 }
 
+export function isTrustPrompt(stdout: string): boolean {
+  try {
+    const parsed = JSON.parse(stdout) as { status?: { state?: unknown; msg?: unknown } | null }
+    const st = parsed.status
+    if (!st || typeof st !== "object") return false
+    return st.state === "blocked" && typeof st.msg === "string" && /trust/i.test(st.msg)
+  } catch {
+    return false
+  }
+}
+
 export function parseHcTerminalId(stdout: string, fallback: string): string {
   try {
     const parsed = JSON.parse(stdout) as { address?: unknown; id?: unknown; terminal?: unknown; terminal_id?: unknown }
@@ -245,11 +256,33 @@ export class HcHost implements AgentHost {
     this.hcRun(["wait", tid, "--timeout", "10"])
     this.placeInApp(tid, spec.kind, label.replace(/^w-/, ""))
 
+    // New unit sandboxes (e.g. units/task) often trigger a first-run
+    // "Trust this folder?" prompt in agy/claude. Accept it with enter
+    // (never esc, which declines trust and exits the CLI).
+    const probe = this.hcRun(["get", "--json", tid])
+    if (probe.status === 0 && isTrustPrompt(probe.stdout)) {
+      this.hcRun(["keys", tid, "enter"])
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500)
+      this.hcRun(["wait", tid, "--timeout", "10"])
+    }
+
     if (!spec.hold) {
       const brief = readFileSync(spec.briefPath, "utf8")
-      const sent = this.hcRun(["send", tid, brief])
+      let sent = this.hcRun(["send", tid, brief])
+      if (sent.status === 9) {
+        const retryProbe = this.hcRun(["get", "--json", tid])
+        if (retryProbe.status === 0 && isTrustPrompt(retryProbe.stdout)) {
+          this.hcRun(["keys", tid, "enter"])
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500)
+          sent = this.hcRun(["send", tid, brief])
+        } else {
+          // Non-trust startup notice (e.g. mode banner): send with --force
+          sent = this.hcRun(["send", "--force", tid, brief])
+        }
+      }
       if (sent.status !== 0) {
-        this.log(`hc send brief failed for ${label} (rc=${sent.status})`)
+        this.log(`hc send brief failed for ${label} (rc=${sent.status}) — cleaning up terminal ${tid}`)
+        this.retire(label)
         return false
       }
       this.sentAtOf.set(label, Date.now())
