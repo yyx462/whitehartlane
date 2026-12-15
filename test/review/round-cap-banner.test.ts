@@ -119,9 +119,19 @@ test("the writer: the door arms the banner exactly when this levy is the last al
       process.env.AGENTIC_OS_HOME = x.home
       const ready = prepareReview({ repo: x.repo, base: "main", head, model: "acme/m", out: join(tmp, `prog-${++n}`), prNum: "42" }, TEMPLATES)
       assert.ok(ready.ok && !ready.skipped, `the door must materialize: ${JSON.stringify(ready)}`)
-      const config = readFileSync(join(ready.dir, "data", "review", "config.sh"), "utf8")
-      assert.match(config, /"maxRounds":\d/, "the cold twin's hand-down carries the cap's parameter too")
-      return { dir: ready.dir, banner: /^STOP_CAP_BANNER='(.*)'$/m.exec(config)?.[1] ?? null }
+      const configPath = join(ready.dir, "data", "review", "config.sh")
+      assert.match(readFileSync(configPath, "utf8"), /"maxRounds":\d/, "the cold twin's hand-down carries the cap's parameter too")
+      // the banner is read back THE WAY merge.sh READS IT (hooks/merge.sh:
+      // `. config.sh`, then echo "$STOP_CAP_BANNER"): bash sources the
+      // file. A regex over the file reads its QUOTED bytes, and the door
+      // quotes an apostrophe (`'\''`, the idiom every config.sh value
+      // shares) — the spent round's "the trunk's review-gate.toml" then
+      // reads back mangled although the shell hands it on whole. set -u:
+      // the door writes the line unconditionally ("" when unarmed), so a
+      // missing line is a broken writer, never an unarmed one.
+      const read = spawnSync("bash", ["-c", 'set -u; . "$1"; printf "%s" "$STOP_CAP_BANNER"', "read-banner", configPath], { encoding: "utf8" })
+      assert.equal(read.status, 0, `config.sh must carry STOP_CAP_BANNER, sourcable by bash: ${read.stderr}`)
+      return { dir: ready.dir, banner: read.stdout }
     }
     // what a round at the cap announces, and what the EXTRA round announces
     const announced = (x: ReturnType<typeof fixtureRepo>, round: number, max: number) => {
@@ -155,18 +165,24 @@ test("the writer: the door arms the banner exactly when this levy is the last al
     const extra = fixtureRepo(join(tmp, "extra"), null, 3)
     round(extra, "s-r1", extra.heads[0], "reject", 120)
     round(extra, "s-r2", extra.heads[1], "reject", 60)
-    assert.equal(materialize(extra, extra.heads[2]).banner, announced(extra, 3, 2))
+    const spent = materialize(extra, extra.heads[2])
+    assert.equal(spent.banner, announced(extra, 3, 2))
 
-    // WRITER ≡ READER, across the seam: the armed program's own merge
-    // stage prints what the door wrote…
+    // WRITER ≡ READER, across the seam: each armed program's own merge
+    // stage prints what the door wrote — the round at the cap, and the
+    // spent extra round, whose banner carries an apostrophe that must
+    // come out of config.sh whole…
     const live = fixtureRepo(join(tmp, "live"), null, 2)
     round(live, "s-r1", live.heads[0], "reject", 120)
     const program = materialize(live, "feat")
     assert.equal(program.banner, announced(live, 2, 2))
-    writeFileSync(join(program.dir, "data", "review", "verdict.json"), JSON.stringify({ verdict: "reject", blocked: [{ id: "s-r2-1", severity: "P1" }] }))
-    const merge = spawnSync("bash", [join(program.dir, "hooks", "merge.sh")], { cwd: tmp, encoding: "utf8" })
-    assert.notEqual(merge.status, 0)
-    assert.ok(merge.stderr.includes(announced(live, 2, 2)), `the materialized program's merge stage prints the banner (stderr: ${merge.stderr.slice(-500)})`)
+    const shapes: [string, { dir: string; banner: string }][] = [["the round at the cap", program], ["the spent extra round", spent]]
+    for (const [shape, armed] of shapes) {
+      writeFileSync(join(armed.dir, "data", "review", "verdict.json"), JSON.stringify({ verdict: "reject", blocked: [{ id: "s-r2-1", severity: "P1" }] }))
+      const merge = spawnSync("bash", [join(armed.dir, "hooks", "merge.sh")], { cwd: tmp, encoding: "utf8" })
+      assert.notEqual(merge.status, 0, `${shape}: a reject still fails the chain honestly`)
+      assert.ok(merge.stderr.includes(armed.banner), `${shape}: the materialized program's merge stage prints the banner (stderr: ${merge.stderr.slice(-500)})`)
+    }
     // …and when that round lands as a reject, the real door refuses the
     // next levy at the round the banner announced (materialize-only: had
     // the cap failed to refuse, nothing would be booked either)
