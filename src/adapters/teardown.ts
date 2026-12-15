@@ -14,13 +14,10 @@
 // Teardown is INFRA: every step guarded, it never changes a verdict,
 // and a teardown failure is a log line, never a failed run.
 //
-// retirePanesVerified is #119's other half: abort used to run
-// `shep retire` inside a swallowed catch and then book the pane dead
-// anyway — a refused retire read as success and the real pane lived
-// on as a zombie (eight of them survived overnight, 2026-10-14). A
-// retire that fails prunes the ledger and retries ONCE; a pane that
-// still refuses comes back NAMED, and the caller prints it loudly —
-// a booked death must never be silent.
+// #119's law — a booked death must never be silent — lives in the
+// driver now (ADR 0019): a pane is booked dead only when the node
+// stopped listing it. The registry retire that could refuse is gone
+// from the door, and so is the wrapper that named its refusals.
 import { execFileSync } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
@@ -85,31 +82,6 @@ export function teardownReviewLabs(taskDir: string): LabsReceipt | null {
     }
   }
   return receipt
-}
-
-// #119 — a retire that can fail, named. The runner is injectable so
-// tests drive a fake shep; production passes execFileSync.
-export type PaneRunner = (args: string[]) => { status: number; stdout: string; stderr: string }
-
-export function retirePanesVerified(
-  labels: string[],
-  run: PaneRunner,
-): { closed: string[]; refused: { label: string; why: string }[] } {
-  const closed: string[] = []
-  const refused: { label: string; why: string }[] = []
-  for (const label of labels) {
-    if (run(["retire", label]).status === 0) {
-      closed.push(label)
-      continue
-    }
-    // the ledger may hold the pane in a state retire refuses (#119's
-    // `not in ledger` mystery) — prune reaps ledger ghosts, retry once
-    run(["prune"])
-    const again = run(["retire", label])
-    if (again.status === 0) closed.push(label)
-    else refused.push({ label, why: again.stderr.split("\n").find(Boolean) ?? `exit ${again.status}` })
-  }
-  return { closed, refused }
 }
 
 // #143 — the retro closure DECISION (pure; the sweep wires it to the
