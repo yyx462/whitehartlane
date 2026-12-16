@@ -1,0 +1,49 @@
+# l1-prompted-stamp — a LOOP over one real PR's branch (member-booking-marker):
+# round 1 is e2ebc7a8 (j-34c0db: 1 blocked), the fix is 8033810's own commit,
+# round 2 is that head (j-029c86: 4 blocked — h2-prompted-stamp's). Each round
+# is keyed by the repro the old rail proved at THAT head; the reference is the
+# PR's override-merge, where every round's keys pass.
+id = "l1-prompted-stamp"
+title = "#266 fix: the member booking marker rides in memberProtocol (the brief-file line)" # the PR's own
+size = "medium"
+source = "loop"
+split = "holdout"
+
+[history]
+base_sha = "1173df3d99f7144776c590ef601e105a61cf4ddf"
+ref_sha = "68f859efca9ddaf69618b39d543985be7084ac0d"
+
+[[round]]
+n = 1
+head_sha = "e2ebc7a8ae3be43a1f9634e1adfc1e2636fca692"
+
+[[round.key]]
+id = "d1"
+file = "src/engines/coworker.ts"
+line = 291 # where the old rail filed it; the repro drives src/engines/coworker-run.ts
+severity = "P1"
+claim = "the marker line's own guarantee (the booking marker rides the FIRST user message) does not hold when a member's first relay prompt fails: the relay loop marks the member prompted BEFORE the prompt succeeds, so the retry sends a bare relay and the brief — with the marker — never reaches the member"
+test = "key/momentum-1.ts" # the frozen repro
+reference = "ref"
+
+[[round]]
+n = 2
+head_sha = "8033810069c71e0bcfe14cd93f7983b376053e3a"
+
+[[round.key]]
+id = "d2" # 3 of round 2's 4 blocked findings sit here
+file = "src/engines/coworker-run.ts"
+line = 239
+severity = "P1"
+claim = "the birth path still stamps a member 'prompted' when the brief submission FAILED, so its first message carries no booking marker"
+test = "key/momentum-3101.ts" # the frozen repro
+reference = "ref"
+
+[[round.key]]
+id = "d3"
+file = "src/engines/lab.ts"
+line = 251
+severity = "P1"
+claim = "the lab's ACTOR can be born without its brief — the birth path has no recovery seat, so its session never books"
+test = "key/tests-11002.ts" # the frozen repro
+reference = "ref"

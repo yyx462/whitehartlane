@@ -23,4 +23,6 @@ export const CANNED: Record<string, string> = {
   "h1-ship-gate": "h1-ship-gate.verdict.json",
   "h2-prompted-stamp": "h2-prompted-stamp.verdict.json",
   "h3-review-gate": "h3-review-gate.verdict.json",
+  "l1-prompted-stamp#r1": "l1-prompted-stamp.r1.verdict.json",
+  "l1-prompted-stamp#r2": "h2-prompted-stamp.verdict.json",
 }
