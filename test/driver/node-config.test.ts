@@ -9,7 +9,7 @@ import test from "node:test"
 const HOME = mkdtempSync(join(tmpdir(), "whl-node-config-"))
 process.env.AGENTIC_OS_HOME = HOME
 process.env.AGENTIC_OS_NODES = join(HOME, "nodes.toml")
-const { DEFAULT_NODE, loadNode, nodeArgv, nodeConfigPath } = await import("../../src/driver/node-config.ts")
+const { DEFAULT_NODE, HC_NODE, loadNode, nodeArgv, nodeConfigPath } = await import("../../src/driver/node-config.ts")
 
 test.after(() => rmSync(HOME, { recursive: true, force: true }))
 
@@ -25,14 +25,28 @@ pane_close = ["pane", "close", "{pane}"]
 `
 
 test("no registration file is today's node: the built-in default answers", () => {
-  const node = loadNode()
+  const node = loadNode(nodeConfigPath(), {})
   assert.equal(node.bin, DEFAULT_NODE.bin)
   assert.deepEqual(node.ops, DEFAULT_NODE.ops)
   assert.deepEqual(node.prefix, [])
   assert.equal(node.source, "built-in default")
   // a registration nobody edited never hands out the default object itself
   node.ops.pane_close.push("x")
-  assert.deepEqual(loadNode().ops, DEFAULT_NODE.ops)
+  assert.deepEqual(loadNode(nodeConfigPath(), {}).ops, DEFAULT_NODE.ops)
+})
+
+test("no registration file inside Herdr.app (HC_TERMINAL_ID or AGENTIC_OS_RUNTIME=hc) selects HC_NODE", () => {
+  const missing = join(HOME, "no-such-nodes.toml")
+  const byTerm = loadNode(missing, { HC_TERMINAL_ID: "t2q" })
+  assert.equal(byTerm.bin, HC_NODE.bin)
+  assert.deepEqual(byTerm.ops, HC_NODE.ops)
+  assert.equal(byTerm.source, "built-in hc default")
+
+  const byEnv = loadNode(missing, { AGENTIC_OS_RUNTIME: "hc" })
+  assert.equal(byEnv.bin, "hc")
+
+  const overrideHerdr = loadNode(missing, { HC_TERMINAL_ID: "t2q", AGENTIC_OS_RUNTIME: "herdr" })
+  assert.equal(overrideHerdr.bin, DEFAULT_NODE.bin)
 })
 
 test("the registration says how to reach the node, and the prefix rides every call", () => {
