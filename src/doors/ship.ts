@@ -18,7 +18,13 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { homeRoot, sessionsRoot } from "../adapters/store.ts"
 
-export type BlockedFinding = { id: string; severity?: string; claim?: string; location?: { file?: string; line_start?: number } }
+export type BlockedFinding = {
+  id: string
+  severity?: string
+  claim?: string
+  location?: { file?: string; line_start?: number }
+  repro?: { test_path?: string }
+}
 
 export type Verdict = {
   verdict: string
