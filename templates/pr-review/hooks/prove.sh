@@ -103,9 +103,82 @@ const runRepro = (tp, side) => {
 const blocked = [], advisory = [], ledger = [], adopt = []
 let proven = 0
 const PROVE_CAP = 12
-for (const f of findings) {
+// CARRY-FORWARD (a round after a reject reads only the new bytes): the
+// earlier blocked findings — prior/open.json, the door's write — run
+// their own repros on HEAD BEFORE any new finding is classified. Passes
+// twice → resolved; fails an assertion twice → still BLOCKING
+// (carried); anything else cannot verify → still BLOCKING
+// (carry-unverified). The carried bytes own their repro path: a lens
+// finding on that path is a duplicate, never a second block.
+const prior = path.join(prog, "data", "review", "prior")
+const openFile = path.join(prior, "open.json")
+let open = []
+if (fs.existsSync(openFile)) {
+  try {
+    open = JSON.parse(fs.readFileSync(openFile, "utf8"))
+    if (!Array.isArray(open)) throw new Error("not an array")
+  } catch (e) {
+    die(`prior/open.json does not parse (${e.message}) — the earlier findings cannot be verified; this is a door bug`)
+  }
+}
+const resolved = [], carriedIds = []
+const seats = new Map() // the path a carried repro ran from → its finding
+const runs = new Map() // one repro, one answer (two findings may share a path)
+const still = (o, outcome, proof, tp = o.repro?.test_path) => {
+  carriedIds.push(o.id)
+  blocked.push({ ...o, outcome, proof, repro: { ...o.repro, test_path: tp, command: `node --test ${tp}` } })
+  ledger.push({ id: o.id, lens: o.lens, severity: o.severity, outcome })
+  if (outcome === "carried") adopt.push({ id: o.id, test_path: tp, kind: "repro", note: "adopt INTO YOUR FIX COMMIT — the test that proves the bug; keep its assertion intact" })
+}
+const CARRY_BUDGET_MS = 120_000
+for (const o of open) {
+  const tp = o.repro?.test_path
+  if (typeof tp !== "string" || !fs.existsSync(path.join(prior, "repros", tp))) { still(o, "carry-unverified", "its repro is not under data/review/prior/repros — cannot verify; still blocking"); continue }
+  const bytes = fs.readFileSync(path.join(prior, "repros", tp))
+  const differs = (p) => fs.existsSync(path.join(head, p)) && !fs.readFileSync(path.join(head, p)).equals(bytes)
+  // the repro's own path, unless a DIFFERENT file holds it (a lens's own
+  // test, an adopted copy the author changed) — the carried bytes run beside it
+  const seat = differs(tp) ? tp.replace(/(\.test)?(\.[^./]+)$/, ".carried$1$2") : tp
+  let r = runs.get(seat)
+  if (!r) {
+    if (differs(seat)) { still(o, "carry-unverified", `its repro seat ${seat} holds a different file — cannot verify; still blocking`, seat); continue }
+    if (Date.now() - START > CARRY_BUDGET_MS) { still(o, "carry-unverified", `carry time budget (${CARRY_BUDGET_MS / 1000}s) spent — cannot verify; still blocking`, seat); continue }
+    fs.mkdirSync(path.dirname(path.join(head, seat)), { recursive: true })
+    fs.writeFileSync(path.join(head, seat), bytes)
+    r = [runRepro(seat, head), runRepro(seat, head)]
+    runs.set(seat, r)
+  }
+  if (!seats.has(seat)) seats.set(seat, o.id)
+  const [c1, c2] = r
+  if (c1 === "pass" && c2 === "pass") {
+    resolved.push(o.id)
+    ledger.push({ id: o.id, lens: o.lens, severity: o.severity, outcome: "resolved" })
+    adopt.push({ id: o.id, test_path: seat, kind: "regression", note: "carried repro passes on HEAD — the fix's own test; adopt into the repo's suite" })
+  } else if (c1 === "fail-assert" && c2 === "fail-assert") {
+    still(o, "carried", "carried from the prior round — its repro still fails on HEAD (x2)", seat)
+  } else {
+    still(o, "carry-unverified", `its repro could not be verified on HEAD (${c1}, then ${c2}) — cannot verify; still blocking`, seat)
+  }
+}
+// ONE ID, ONE FINDING. A lens numbers from 1 every round, so a fresh finding
+// can land on an id this verdict already names — one carried from the
+// rejecting round, or one resolved just now. The earlier row keeps the name
+// it was flagged with (the fixer's answers, the overrule file in ship.ts
+// shipCheck and the next round's carry all speak it); the newcomer takes the
+// next free derivative and keeps the lens's own id as lens_id. Every reader
+// keys a blocked row by id — the fix list (hooks/divide.sh) rendered two rows
+// on one id as ONE finding twice.
+const taken = new Set([...carriedIds, ...resolved])
+for (let f of findings) {
   const isBlockingSev = f.severity === "P0" || f.severity === "P1"
   if (f.outcome === "malformed") { advisory.push({ ...f, why: "unparseable line — never blocks" }); ledger.push({ id: f.id, lens: f.lens, severity: f.severity, outcome: "malformed" }); continue }
+  if (seats.has(f.repro?.test_path)) { advisory.push({ ...f, why: `duplicate of carried ${seats.get(f.repro.test_path)} — one repro, one finding; never a second block` }); ledger.push({ id: f.id, lens: f.lens, severity: f.severity, outcome: "duplicate" }); continue }
+  if (typeof f.id === "string" && taken.has(f.id)) {
+    let n = 2
+    while (taken.has(`${f.id}-${n}`)) n++
+    taken.add(`${f.id}-${n}`)
+    f = { ...f, id: `${f.id}-${n}`, lens_id: f.id }
+  } else if (typeof f.id === "string") taken.add(f.id)
   if (!isBlockingSev) { advisory.push({ ...f, why: `${f.severity}: advisory by severity` }); ledger.push({ ...f, why: `${f.severity}: advisory by severity` }); continue }
   if (!f.repro?.test_path) { advisory.push({ ...f, why: `${f.severity} without repro — unproven` }); ledger.push({ id: f.id, lens: f.lens, severity: f.severity, outcome: "unproven" }); continue }
   if (proven >= PROVE_CAP) { advisory.push({ ...f, why: `prove cap (${PROVE_CAP}) reached — degraded, rerun review` }); ledger.push({ id: f.id, lens: f.lens, severity: f.severity, outcome: "capped" }); continue }
@@ -187,6 +260,10 @@ const out = {
   // intact, path per the repo's own conventions
   adopt,
   stats: { findings: findings.length, blocked: blocked.length, advisory: advisory.length, proven },
+  // carried = the earlier findings still blocking (both outcomes); a
+  // verdict may not say accept while it is non-empty (merge.sh)
+  carried: carriedIds,
+  resolved,
 }
 fs.writeFileSync(path.join(prog, "data", "review", "verdict.json"), JSON.stringify(out, null, 2) + "\n")
 const lines = ["# advisory — real but never blocking (P2/P3, unproven, pre-existing, bogus, flaky)", ""]

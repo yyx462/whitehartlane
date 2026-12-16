@@ -6,8 +6,8 @@ job is to **break it, not to grade it**.
 You have (relative to your unit dir `units/<your-id>/`): `../../data/review/pr.md`
 (what the change claims), `../../data/review/diff.patch` (BASE..HEAD), the full
 repo at HEAD (`../../data/review/head`), BASE at `../../data/review/base`,
-`../../data/INVARIANTS.md` (what "right" means here), `../../data/SCHEMA.md`,
-`../../hooks/` (the run's own hooks), `../../workflow.toml`, and your own hunk
+`../../data/INVARIANTS.md` (what "right" means here), `../../data/SCHEMA.md`
+(the finding shape), and your own hunk
 order (`../../data/review/order-<your-id>.txt`). You do **not** have the
 author's reasoning, on purpose. Do not reconstruct their intent from commit
 messages beyond what `pr.md` states.
@@ -30,6 +30,20 @@ its twin** (the drain path fixed, the stop path forgotten).
 5. Only flag bugs introduced or left incomplete by this change, and
    only where you can name the provably affected code. No style, no
    naming, no "consider adding".
+
+## Rounds after a reject (the delta law)
+
+On a round after a reject the diff is only the new bytes since the
+rejecting round's head. The earlier findings are verified by their
+tests: the prove gate re-runs every open repro on HEAD before it
+judges anything new. So do not re-report them (a finding on a carried
+repro is a duplicate, never a second block) and never write your own
+repro at a path `review/prior/open.json` names. Number your findings as
+always: an id that list already names is taken, and a new finding on it
+is re-numbered in the verdict (its row keeps yours as `lens_id`). For
+each one whose fix is in this diff, check its twins — search the whole
+repo for every other site making the same decision. Then hunt the new
+bytes.
 
 ## Severity
 
@@ -60,26 +74,37 @@ that checkout goes in the finding's `repro.test_path`). Never modify
 anything else in the checkouts — they are evidence. For throwaway scratch
 (such as copying `../../data/review/base` to verify a repro passes on BASE),
 use `./scratch/` in your unit dir or `$TMPDIR` (`mktemp -d`) — both are
-pre-allowed; never use `~/.scratch/`, never write to `REPO` or `STAGED_DIR`
-from `config.sh`, and never wander into their parent or sibling directories.
+pre-allowed; never use `~/.scratch/`.
 
-## FEEDBACK TEMPLATE (the divide stage fills one per responsible party)
+## FEEDBACK TEMPLATE (one per source agent — the same list for all)
 
 ```
 # review feedback for <name>
 
-The pre-merge review rejected this PR. Your part — the findings pinned
-to the files your work produced:
+The pre-merge review rejected this PR. The blocked findings are ONE
+FIX LIST (data/review/fix-plan.json): an item per root cause — one
+file, one 40-line window — worst first, every finding of that cause
+inside it. All of it is yours.
 
-## <finding-id> <severity> — <invariant>
+## <item> — <severity> — <file>:<line> — <n> finding(s): <finding-id>, <finding-id>…
+
+ONE root cause: fix it ONCE, then answer every finding below by its id.  (n > 1 only)
+
+### <finding-id> — <severity> (<lens>)
 - claim: <claim>
 - location: <file>:<line_start>
+- invariant: <invariant>
 - scenario: <scenario>
-- proof: <outcome — introduced / incomplete-fix, with the runs>
 - reproduce: <repro.command> (in the repo checkout)
+- fix guarantee: <what a sound fix must ensure>
+- proof: <outcome — introduced / incomplete-fix>
+
+ADOPT: copy each repro test into the repo's own suite with the fix,
+assertion intact.
 
 Please check and refine:
-- fix exactly what each finding names, in the files you own;
+- fix each item ONCE at its root cause — its findings are one bug —
+  and answer every finding by id;
 - ADOPT the test: copy the finding's repro from the review's checkout
   into the repo's own test suite as part of your fix commit (the path
   your repo's conventions dictate), keeping its assertion intact — a

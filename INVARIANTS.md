@@ -35,4 +35,6 @@ bug that escapes review adds an entry — that is the compounding trick
   blocks a merge ONLY on a repro that fails on HEAD twice and
   classifies introduced/incomplete-fix against BASE; everything else
   is advisory (templates/pr-review/hooks/prove.sh). A hook that
-  blocks on opinion fights Greptile's 79%-nits failure.
+  blocks on opinion fights Greptile's 79%-nits failure. A finding an
+  earlier round proved stays a fact until its own repro passes on
+  HEAD twice (carried); one whose repro cannot run is not a pass.

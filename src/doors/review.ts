@@ -11,6 +11,8 @@
 // mid-run, so the docs-only skip lives here, at the door):
 //   - resolve base/head to SHAs, refuse moved/rebased inputs
 //   - docs-only diff → print the skip receipt, exit 0, no job
+//   - the round cap (roundCapDecision, called by the bin ahead of the
+//     gate): max_rounds rejected rounds on the lineage → refuse the levy
 // The materializer: copy the template, write review/config.sh (the
 // hooks' single config, generated — shell-sourceable), copy the repo's
 // own INVARIANTS.md / QUESTIONS.md when they exist (the template's are
@@ -19,11 +21,11 @@
 // judge the program (prepareRun in check mode — grammar, deliverables).
 import { execFileSync } from "node:child_process"
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { basename, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { parse as parseToml } from "smol-toml"
 import { expandHome, readRootsTxt, splitRoMarker } from "../core/permission.ts"
-import { verdictsForBranch } from "./ship.ts"
-import { clustersOf, stopConfigOf } from "./stop-rule.ts"
+import { verdictsForBranch, type BlockedFinding, type Verdict } from "./ship.ts"
+import { DEFAULT_STOP, capBanner, capRefusal, clustersOf, rejectedRounds, stopConfigOf } from "./stop-rule.ts"
 
 export type ReviewArgs = {
   repo: string
@@ -66,7 +68,17 @@ export type ReviewArgs = {
 }
 
 export type ReviewReady =
-  | { ok: true; dir: string; skipped: false; headShort: string; untuned?: true; model?: string; modelDefaulted?: true }
+  | {
+      ok: true
+      dir: string
+      skipped: false
+      headShort: string
+      untuned?: true
+      model?: string
+      modelDefaulted?: true
+      /** set only when a rejecting round could not be narrowed past (its repros are gone) — the receipt says why the span is the full era */
+      spanNote?: string
+    }
   | { ok: true; dir: null; skipped: true; why: string; files: number }
   | { ok: false; why: string; code: 1 | 2 }
 
@@ -84,6 +96,65 @@ const git = (repo: string, ...args: string[]): string =>
   execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim()
 
 const shellQuote = (s: string): string => `'${String(s).replace(/'/g, `'\\''`)}'`
+
+// THE ROUND CAP at the door (the owner's ruling: two rounds are the hard
+// boundary). The branch's leading rejected rounds — verdict ROWS on its
+// lineage, newest first, counted until the last accept — against
+// [stop] max_rounds from the BASE commit (the trusted side, like every
+// stop parameter). --extra-round buys exactly ONE round past the cap:
+// available while the branch sits AT it, spent once that round rejected
+// too. An input the materializing door refuses anyway (an unresolvable
+// ref, a head not ahead of its base) is not the cap's to speak on.
+export type RoundCap =
+  | { capped: false; rejected: number; max: number }
+  | { capped: true; rejected: number; max: number; extra: boolean; headSha: string; baseSha: string; why: string; ledger: string }
+
+export function roundCapDecision(repo: string, baseRef: string, headRef: string, opts: { pr?: string } = {}): RoundCap {
+  const free = (rejected = 0, max = DEFAULT_STOP.maxRounds): RoundCap => ({ capped: false, rejected, max })
+  let seen: { max: number; baseSha: string; headSha: string; priors: ReturnType<typeof verdictsForBranch> } | undefined
+  try {
+    const baseSha = git(repo, "rev-parse", `${baseRef}^{commit}`)
+    const headSha = git(repo, "rev-parse", `${headRef}^{commit}`)
+    execFileSync("git", ["-C", repo, "merge-base", "--is-ancestor", baseSha, headSha], { stdio: ["ignore", "ignore", "ignore"] })
+    if (baseSha !== headSha) {
+      seen = { max: stopConfigOf(repo, { base: baseSha }).maxRounds, baseSha, headSha, priors: verdictsForBranch(repo, headSha, { base: baseSha }) }
+    }
+  } catch {
+    // an unreadable store or trunk is not a cap (fail-safe: more review)
+    return free()
+  }
+  if (!seen) return free()
+  const { max, baseSha, headSha, priors } = seen
+  const rejected = rejectedRounds(priors.map((h) => h.verdict))
+  // when the count is ≥ 1 the newest row is a reject: the verdict the
+  // receipt must point at
+  const last = priors.find((h) => h.verdict.verdict === "reject")
+  if (rejected < max || !last) return free(rejected, max)
+  // the feedback lives beside the run's data/review/ — reported only
+  // when it is there to read
+  const feedback = join(dirname(dirname(dirname(last.path))), "feedback")
+  const extra = rejected === max
+  const fact = `round cap — ${rejected} of max ${max} rejected round(s) on this branch ([stop] max_rounds, the base commit)`
+  return {
+    capped: true,
+    rejected,
+    max,
+    extra,
+    headSha,
+    baseSha,
+    why: capRefusal({
+      rejected,
+      max,
+      extra,
+      verdictPath: last.path,
+      head: last.verdict.head,
+      feedbackDir: existsSync(feedback) ? feedback : undefined,
+      repo,
+      pr: opts.pr,
+    }),
+    ledger: `${fact} — the door refused the next levy${extra ? "" : " (--extra-round is spent)"}`,
+  }
+}
 
 // The pin's landing (r19 tests-1): INSIDE the [workflow] table the
 // run-time reads — never the first `model =` line in any other table.
@@ -740,6 +811,30 @@ function stripTemperaturePins(toml: string, unresolved: Set<string>): string {
   return membersPass?.text ?? unitsPass?.text ?? lines.join("\n")
 }
 
+// the carry-forward: a REJECT's blocked findings, each tracked by the
+// repro its own job rode out to data/review/repros/. Undefined + a why
+// when any one is gone — the caller then re-reads the full era.
+type Carry = { open: BlockedFinding[]; repros: Map<string, Buffer> }
+
+function carryOf(reject: { verdict: Verdict; path: string }): { carry?: Carry; why?: string } {
+  const repros = join(dirname(dirname(dirname(reject.path))), "data", "review", "repros")
+  const open = reject.verdict.blocked
+  if (!Array.isArray(open)) return { why: "its verdict carries no readable blocked list" }
+  const kept = (tp: string | undefined): tp is string =>
+    typeof tp === "string" && !tp.startsWith("/") && !tp.split("/").includes("..") && existsSync(join(repros, tp))
+  const lost = open.filter((b) => !kept(b.repro?.test_path))
+  if (lost.length > 0) return { why: `the repro of ${lost.map((b) => b.id).join(", ")} is gone (${repros})` }
+  return {
+    carry: {
+      open,
+      repros: new Map(open.flatMap((b): [string, Buffer][] => {
+        const tp = b.repro?.test_path
+        return kept(tp) ? [[tp, readFileSync(join(repros, tp))]] : []
+      })),
+    },
+  }
+}
+
 export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewReady {
   const repo = resolve(args.repo)
   if (!existsSync(join(repo, ".git"))) {
@@ -784,32 +879,43 @@ export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewRea
   } catch {
     return { ok: false, why: `head ${head} is not ahead of base ${base} — merge or rebase base into head first (the review judges exactly base..head)`, code: 2 }
   }
-  // DELTA ROUNDS (the owner's convergence ruling, 2026-11-02) with the
-  // UNRESOLVED-ERA law (principles-3003, r22): a round reads the
-  // commits no ACCEPT has vouched for.
-  //   - the newest prior verdict ACCEPTED at hA → the round reads the
-  //     delta hA..head (the fix/extension commits since the vouch)
-  //   - the newest prior verdict REJECTED (or the rail refused) → the
-  //     round re-reads from the LAST ACCEPT's head, or base when no
-  //     accept exists: the bytes a rejecting verdict blocked stay in
-  //     the reading until some accept vouches for them. The merge
-  //     boundary proves the tiling (merge.sh's JUDGED_SPANS sweep) and
-  //     answers P0s (STOP_HISTORY's p0 flags vs the verdict's
-  //     judgedFrom) — no unjudged, unanswered byte rides.
-  //   - a re-levy at an UNCHANGED head re-reads that verdict's own
-  //     span (its judgedFrom), never more.
+  // DELTA ROUNDS (the owner's convergence ruling, 2026-11-02): a round
+  // reads only what no earlier verdict vouched for.
+  //   - the newest prior verdict ACCEPTED at hA → hA..head
+  //   - the newest REJECTED at hR on this trunk → hR..head: every finding
+  //     it blocked rides forward as its own repro (prior/, written below;
+  //     prove.sh runs each on HEAD first — absence is not a fix, only a
+  //     passing repro is), so the narrow read never vouches for a byte
+  //   - a repro gone, or the trunk moved since that reject (its spans
+  //     cannot tile from the new base) → the FULL unresolved era: the
+  //     last accept's head, or base
+  //   - a re-levy at an UNCHANGED head re-reads that verdict's own span
   let spanFrom = baseSha
+  let carried: Carry | undefined
+  let spanNote: string | undefined
   try {
     const priors = verdictsForBranch(repo, headSha, { base: baseSha })
     const newest = priors[0]
     const priorSame = priors.find((r) => r.verdict.head === headSha)
     const lastAccept = priors.find((r) => r.verdict.verdict === "accept")
-    if (newest && newest.verdict.head === headSha && newest.verdict.judgedFrom) {
+    // a REJECT on this trunk, at a known head — the one verdict a round may narrow past
+    const reject = newest?.verdict.verdict === "reject" && newest.verdict.base === baseSha && newest.verdict.head ? newest : undefined
+    const rejectHead = reject?.verdict.head ?? ""
+    const plan: { carry?: Carry; why?: string } = reject ? carryOf(reject) : {}
+    carried = plan.carry
+    if (newest && newest.verdict.head === headSha && newest.verdict.judgedFrom && (!reject || carried)) {
       spanFrom = newest.verdict.judgedFrom
     } else if (newest?.verdict.verdict === "accept") {
       spanFrom = newest.verdict.head
+    } else if (reject && carried && rejectHead !== headSha) {
+      spanFrom = rejectHead
     } else if (newest) {
       spanFrom = lastAccept?.verdict.head ?? baseSha
+      if (rejectHead && plan.why) {
+        spanNote =
+          `the rejecting round at ${rejectHead.slice(0, 8)} is not narrowed past — ${plan.why}; ` +
+          `the span is the FULL unresolved era (${spanFrom.slice(0, 8)}..${headSha.slice(0, 8)}): every byte is re-read`
+      }
     } else if (priorSame?.verdict.judgedFrom) {
       spanFrom = priorSame.verdict.judgedFrom
     }
@@ -842,8 +948,10 @@ export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewRea
   // between the gate's read and this one (--gate-only makes the window
   // caller-controlled) — the ledger row is already written, and an
   // audit nobody runs measures nothing. One decision, one answer at
-  // both arms of "the class flipped under it".
-  if (!args.auditLevy && files.every((f) => DOCS_ONLY.test(f) || DOCS_PATH.test(f))) {
+  // both arms of "the class flipped under it". A round that carries
+  // earlier findings never skips, whatever its own bytes are: their
+  // repros still owe this head a verdict.
+  if (!args.auditLevy && !carried?.open.length && files.every((f) => DOCS_ONLY.test(f) || DOCS_PATH.test(f))) {
     return { ok: true, dir: null, skipped: true, why: "docs-only diff", files: files.length }
   }
   // ONE truthiness rule for a declared model (r10: four lenses caught
@@ -1172,7 +1280,8 @@ export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewRea
   // the verdict's judgedFrom; pre-delta verdicts read the full span,
   // so their from is their base), plus THIS round's span — merge.sh
   // sweeps them for gaps before any accept merges.
-  const priorsOldestFirst = verdictsForBranch(repo, headSha, { base: baseSha }).reverse()
+  const priorsNewestFirst = verdictsForBranch(repo, headSha, { base: baseSha })
+  const priorsOldestFirst = priorsNewestFirst.slice().reverse()
   const stopHistoryHandDown = JSON.stringify(
     priorsOldestFirst.map((h) => ({ buckets: clustersOf(h.verdict.blocked), p0: h.verdict.blocked.some((b) => b.severity === "P0") })),
   )
@@ -1180,8 +1289,15 @@ export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewRea
     ...priorsOldestFirst.map((r) => `${r.verdict.judgedFrom ?? r.verdict.base}:${r.verdict.head}`),
     `${spanFrom}:${headSha}`,
   ].join(" ")
-  const stopCfgHandDown = JSON.stringify(stopConfigOf(repo, { base: baseSha }))
-  const stagedDir = args.stagedDir ? resolve(args.stagedDir) : dir
+  const stopCfg = stopConfigOf(repo, { base: baseSha })
+  const stopCfgHandDown = JSON.stringify(stopCfg)
+  // THE ROUND CAP's banner, ARMED HERE: capBanner answers "" unless this
+  // levy is the last allowed round (the branch's rejected rounds so far +
+  // this one reach max_rounds) — merge.sh's reject arm prints it. The
+  // next door reads the same count from the store and refuses.
+  const capRound = rejectedRounds(priorsNewestFirst.map((h) => h.verdict)) + 1
+  const prNum = prOf(head)
+  const armed = capBanner({ round: capRound, max: stopCfg.maxRounds, repo, pr: prNum })
   const lines = [
     "# generated by `whl review` — the review program's single config (sourced by every hook)",
     `REPO=${shellQuote(repo)}`,
@@ -1233,15 +1349,16 @@ export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewRea
     // cannot loosen the rule that ends its own review.
     `STOP_HISTORY=${shellQuote(stopHistoryHandDown)}`,
     `STOP_CFG=${shellQuote(stopCfgHandDown)}`,
+    `STOP_CAP_BANNER=${shellQuote(armed)}`,
     `MERGE_CMD=${shellQuote(args.mergeCmd ?? "")}`,
     // the PR the review speaks to (the gh arm of the drift guard and
     // the receipt channel need its number)
-    `PR_NUM=${shellQuote(prOf(head))}`,
+    `PR_NUM=${shellQuote(prNum)}`,
     // the STAGED program dir — the merge stage writes the commission's
     // outcome marker there, and the watcher waits on THAT (the last
     // stage's seat: the commission ends with the merge, not with the
     // verdict the prove stage wrote two stages earlier)
-    `STAGED_DIR=${shellQuote(stagedDir)}`,
+    `STAGED_DIR=${shellQuote(args.stagedDir ?? dir)}`,
   ]
   // data/ is the DOOR-STAGED carrier (src/doors/run.ts copyBeside): a
   // program's run dir is a staged copy, and everything hooks+briefs
@@ -1249,22 +1366,20 @@ export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewRea
   // the door's own law, not by a new one.
   mkdirSync(join(dir, "data", "review"), { recursive: true })
   writeFileSync(join(dir, "data", "review", "config.sh"), lines.join("\n") + "\n")
-  // Declare the outside paths config.sh names (REPO, STAGED_DIR) as
-  // read-only roots in roots.txt (keeper-0002): the job's opencode.json
-  // external_directory allowlist covers them from session start so lens
-  // reviewers read them on the first try, while any write ask into them
-  // stays refused flat by the rail's ro-root law. Preserves any roots
-  // a custom template declared, deduped by path.
+  // the carry-forward's seat: the earlier findings and their repros
+  // ride data/ (the staged carrier) — prove.sh reads them first
+  if (carried) {
+    const prior = join(dir, "data", "review", "prior")
+    for (const [tp, bytes] of carried.repros) {
+      mkdirSync(dirname(join(prior, "repros", tp)), { recursive: true })
+      writeFileSync(join(prior, "repros", tp), bytes)
+    }
+    writeFileSync(join(prior, "open.json"), JSON.stringify(carried.open, null, 2) + "\n")
+  }
   {
     const existing = readRootsTxt(dir)
-    const seen = new Set(existing.map((line) => expandHome(splitRoMarker(line).path)))
-    const merged = [...existing]
-    for (const root of [repo, stagedDir]) {
-      if (!seen.has(root)) {
-        seen.add(root)
-        merged.push(`ro ${root}`)
-      }
-    }
+    const declared = new Set(existing.map((line) => expandHome(splitRoMarker(line).path)))
+    const merged = declared.has(repo) ? existing : [...existing, `ro ${repo}`]
     writeFileSync(join(dir, "roots.txt"), merged.join("\n") + "\n")
   }
   // THE ONE READER (gate-r17 — the design replacement the grammar grind
@@ -1348,6 +1463,7 @@ export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewRea
     ...(untunedAudit ? { untuned: true as const } : {}),
     ...(levyModel !== undefined ? { model: levyModel } : {}),
     ...(modelDefaulted ? { modelDefaulted: true as const } : {}),
+    ...(spanNote ? { spanNote } : {}),
   }
 }
 
@@ -1361,6 +1477,7 @@ export function reviewReceipt(r: ReviewReady): string {
     ...(r.model
       ? [`review: model ${r.model}${r.modelDefaulted ? " (defaulted — rung 1 of the template's [fallback] ladder, the cheapest seat; --model overrides)" : ""}`]
       : []),
+    ...(r.spanNote ? [`review: ${r.spanNote}`] : []),
     `review: levy it with: whl run ${r.dir} --from <tool>:<session-id>`,
     `review: the staged run dir carries the verdict (data/review/verdict.json); feedback/ lands beside it on reject`,
   ].join("\n")

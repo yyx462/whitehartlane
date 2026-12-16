@@ -1,8 +1,4 @@
-// keeper-0002: every path a review job's brief or config.sh names must
-// exist when the lenses run and be covered by that job's opencode.json
-// external_directory allowlist — so a lens reviewer reads the tree under
-// review on its first try instead of tripping deny-unneeded, and never
-// has to guess a scratch path under ~/.scratch/.
+// keeper-0002 (PR #307): the receipt is six lens refusals on 2026-12-10.
 import assert from "node:assert/strict"
 import { execFileSync, execSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
@@ -85,12 +81,13 @@ function briefPaths(brief: string, unitId: string): string[] {
     let raw = m[0].replaceAll("<your-id>", unitId).replace(/[.,;:]+$/, "")
     // skip illustrative placeholder paths like .../principles-<n>.test.ts
     if (raw.includes("<")) continue
+    if (brief.slice((m.index ?? 0) + m[0].length).startsWith(" (when it exists)")) continue
     found.add(raw)
   }
   return [...found]
 }
 
-test("review job: every path named by config.sh and the lens brief exists and is covered by opencode.json", () => {
+test("review job: every path the lens brief names exists and is covered by opencode.json; config.sh REPO is a read-only root, STAGED_DIR no root", () => {
   const repo = makeRepo(join(HOME, "scratch", "repo"))
   const stagedDir = join(HOME, "scratch", "staged-prog")
   const traceDir = join(HOME, "scratch", "trace")
@@ -137,18 +134,18 @@ test("review job: every path named by config.sh and the lens brief exists and is
     // explicitly covered by the job's opencode.json allowlist (and read-only)
     const cfg = readConfigVars(join(runDir, "data", "review", "config.sh"))
     assert.ok(cfg.REPO && cfg.STAGED_DIR, `config.sh missing REPO or STAGED_DIR: ${JSON.stringify(cfg)}`)
-    for (const [key, p] of [
-      ["REPO", cfg.REPO],
-      ["STAGED_DIR", cfg.STAGED_DIR],
-    ] as const) {
-      assert.ok(existsSync(p), `config.sh ${key}=${p} must exist`)
-      assert.ok(
-        coveredByJobAllowlist(runExt, p),
-        `run opencode.json external_directory must explicitly cover config.sh ${key} (${p})`,
-      )
-      assert.equal(runExt[p], "allow", `run opencode.json must grant bare ${key} (${p})`)
-      assert.equal(runExt[`${p}/**`], "allow", `run opencode.json must grant ${key}/** (${p}/**)`)
-    }
+    assert.ok(existsSync(cfg.REPO), `config.sh REPO=${cfg.REPO} must exist`)
+    assert.ok(
+      coveredByJobAllowlist(runExt, cfg.REPO),
+      `run opencode.json external_directory must explicitly cover config.sh REPO (${cfg.REPO})`,
+    )
+    assert.equal(runExt[cfg.REPO], "allow", `run opencode.json must grant bare REPO (${cfg.REPO})`)
+    assert.equal(runExt[`${cfg.REPO}/**`], "allow", `run opencode.json must grant REPO/** (${cfg.REPO}/**)`)
+    assert.equal(
+      runExt[cfg.STAGED_DIR],
+      undefined,
+      "STAGED_DIR (the review's own staged program) is not granted to lenses — #321 keeps the program root off limits",
+    )
 
     // 6. For every lens unit: pre-seed unit opencode.json (the way spawnWorker
     // does), check every brief path exists + is covered, and verify scratch
@@ -169,26 +166,20 @@ test("review job: every path named by config.sh and the lens brief exists and is
       }
       const unitExt = unitOc.permission.external_directory
 
-      // config.sh paths covered in the lens sandbox too
-      for (const [key, p] of [
-        ["REPO", cfg.REPO],
-        ["STAGED_DIR", cfg.STAGED_DIR],
-      ] as const) {
-        assert.ok(
-          coveredByJobAllowlist(unitExt, p),
-          `unit ${u.id} opencode.json must cover config.sh ${key} (${p})`,
-        )
-        // ro enforcement: a write ask into REPO or STAGED_DIR is refused flat
-        const writeAsk = decidePermission({
-          question: `Permission required\nthe agent wants to write ${join(p, "touched.txt")}`,
-          scope: rail.scope,
-          home: HOME,
-          cwd: unitDir,
-        })
-        assert.equal(writeAsk.decision, "deny", `writes into ${key} must stay refused (ro root)`)
-        assert.equal(writeAsk.escalatable, false, `ro denial on ${key} must not escalate`)
-        assert.match(writeAsk.message, /read-only root/)
-      }
+      assert.ok(
+        coveredByJobAllowlist(unitExt, cfg.REPO),
+        `unit ${u.id} opencode.json must cover config.sh REPO (${cfg.REPO})`,
+      )
+      assert.equal(unitExt[cfg.STAGED_DIR], undefined, `unit ${u.id} opencode.json must not grant STAGED_DIR`)
+      const writeAsk = decidePermission({
+        question: `Permission required\nthe agent wants to write ${join(cfg.REPO, "touched.txt")}`,
+        scope: rail.scope,
+        home: HOME,
+        cwd: unitDir,
+      })
+      assert.equal(writeAsk.decision, "deny", "writes into REPO must stay refused (ro root)")
+      assert.equal(writeAsk.escalatable, false, "ro denial on REPO must not escalate")
+      assert.match(writeAsk.message, /read-only root/)
 
       // Every path named in the lens brief resolves to an existing entry and is covered
       const paths = briefPaths(brief, u.id)
@@ -206,8 +197,6 @@ test("review job: every path named by config.sh and the lens brief exists and is
         )
       }
 
-      // Brief names the run's own hooks/ + allowed scratch paths so lenses never guess ~/.scratch/
-      assert.match(brief, /\.\.\/\.\.\/hooks\//, `lens ${u.id} brief should name ../../hooks/`)
       assert.match(brief, /\.\/scratch\//, `lens ${u.id} brief should name ./scratch/ as allowed scratch`)
       assert.match(brief, /\$TMPDIR/, `lens ${u.id} brief should name $TMPDIR as allowed scratch`)
       assert.match(brief, /~\/\.scratch\//, `lens ${u.id} brief should warn against ~/.scratch/`)

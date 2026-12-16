@@ -33,9 +33,6 @@ export type EngineDeps = {
 // warning, copy-pasted per bin before #161); it keeps none of that
 // knowledge now. Rail's declareScope passes the result through
 // unchanged (idempotent). Shared by every shape.
-// Preserve `ro ` markers on transit to Rail's declareScope so read-only
-// roots stay enforced at the dialog judge while pre-seed globs still
-// strip the marker and grant reads.
 export function programRootsOf(dir: string): string[] {
   const scope = declareScope(readRootsTxt(dir))
   const ro = new Set(scope.ro)

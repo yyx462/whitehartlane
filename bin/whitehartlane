@@ -3,12 +3,14 @@
 // fail | continue | regrade | fork | register | promote | plugin install|uninstall|status — the start door is run. It reads workflow.toml and
 // starts that workflow's engine. The rest read and finish the OS disk
 // (~/.local/share/whitehartlane). jobs lists every Job record with its state
-// and receipt; audit diffs live shep panes against booked panes (every
-// pane is born booked — a live pane no Job admits is a violation); sweep
+// and receipt; audit asks THE NODE, through the driver, which agents are
+// live, and diffs that against booked panes (every pane is born booked —
+// a live pane no Job admits is a violation); sweep
 // parks running Jobs whose orchestrator died without a graceful stop in
 // the ask-first queue — orphaned, not aborted, never auto-resurrected;
 // pause SIGTERMs a live orchestrator, which drains to its boundary and
-// books paused (ADR 5); abort kills immediately (SIGKILL — sessions stay
+// books paused (ADR 5); abort kills immediately (SIGKILL — the driver
+// then closes the job's panes and confirms each one; sessions stay
 // booked for a later continue); continue rebirths a paused/aborted/
 // orphaned Job from its booked session pointers (the old relaunch,
 // absorbed — M3: no cap, a soft continued ×N counter); fork delivers a
@@ -21,16 +23,19 @@ import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 /** @typedef {import("../src/store.ts").JobRecord} JobRecord */
 import { linkVerdictSeat, prepareRun, spawnerFromArgs } from "../src/doors/run.ts"
-import { detectTrunk, prepareReview, reviewReceipt } from "../src/doors/review.ts"
-import { gateReceipt, LENSES, runGate, shipConfigOf, gateFeatures, appendLedgerRow, appendRefusalRow, offSwitchDecision } from "../src/doors/review-gate.ts"
+import { materializeTaskProgram, parseSpawnArgs, waitForJob } from "../src/doors/spawn.ts"
+import { detectTrunk, prepareReview, reviewReceipt, roundCapDecision } from "../src/doors/review.ts"
+import { gateReceipt, LENSES, runGate, shipConfigOf, gateFeatures, appendLedgerRow, appendRefusalRow, appendExtraRoundRow, offSwitchDecision } from "../src/doors/review-gate.ts"
 import { ghPrComment, q, resolveCaller, spawnSupervisor, supervisorBrief } from "../src/doors/ship-supervisor.ts"
 import { killLogPath, sweepZombies } from "../src/doors/watcher-sweep.ts"
 import { overruleComment, shipCheck, verdictsForBranch, verdictsForHead } from "../src/doors/ship.ts"
+import { fixTarget, verifiedFixComment, verifyFix as verifyRepros } from "../src/doors/verify-fix.ts"
 import { stopConfigOf, stopEligibility } from "../src/doors/stop-rule.ts"
 import { refreshWait } from "../src/doors/refresh.ts"
 import { defaultRunner, jsonAt } from "../src/doors/runners.ts"
 import { forkLevy } from "../src/adapters/fork.ts"
-import { retirePanesVerified, retroClosure, teardownReviewLabs } from "../src/adapters/teardown.ts"
+import { retroClosure, teardownReviewLabs } from "../src/adapters/teardown.ts"
+import { DRIVER_WAIT_MS, closeThroughDriver, driverDoor, lookThroughDriver } from "../src/driver/client.ts"
 import { regradeJob } from "../src/doors/resume.ts"
 import { allLevyPanes, levyPaneByPane, registerLevyPane } from "../src/adapters/levy-pane.ts"
 import { rebirthExitCode, rebirthRunner, runnerDoor, spawnRunner } from "../src/adapters/levy.ts"
@@ -45,7 +50,6 @@ import {
   findOrOpenSession,
   findSessionBySpur,
   homeRoot,
-  killPane,
   leaseExpired,
   listJobs,
   bookingStale,
@@ -78,38 +82,13 @@ function parseDuration(raw) {
   return Number.isFinite(ms) && ms > 0 ? ms : null
 }
 
+// WHO asked — the identity a ledger row names when a door records an
+// override (the ship door's receipt, the round cap's extra round)
+const callerId = () => (process.env.OPENCODE_SESSION_ID ? `opencode:${process.env.OPENCODE_SESSION_ID}` : process.env.USER ?? "unknown")
+
 /** @typedef {{ label: string, pane: string }} LivePane */
 
 /** @returns {LivePane[]} */
-// the shep runner adapter (#119): every shep call answers as a
-// {status, stdout, stderr} triple — the verified retire and the retro
-// pass decide on STATUS, and a refusal's stderr becomes the loud line
-const shepRun = (args) => {
-  try {
-    const stdout = execFileSync("shep", args, { encoding: "utf8", timeout: 30_000 })
-    return { status: 0, stdout, stderr: "" }
-  } catch (err) {
-    const e = err
-    return { status: e.status ?? 1, stdout: e.stdout ?? "", stderr: e.stderr ?? e.message ?? "" }
-  }
-}
-
-function shepStatus() {
-  try {
-    const out = execFileSync("shep", ["status"], { encoding: "utf8", timeout: 30_000 })
-    return out
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line && !line.startsWith("name ") && !line.startsWith("status:"))
-      .map((line) => {
-        const [label, pane] = line.split(/\s+/)
-        return { label, pane }
-      })
-      .filter((p) => p.label && p.pane)
-  } catch {
-    return []
-  }
-}
 
 // the runner seam (src/runners.ts): one place the external CLIs are
 // dialed — shared with the Rail, swappable when the substrate changes
@@ -188,15 +167,112 @@ function livePanesOf(job, live) {
   return live.filter((p) => labels.has(p.label))
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// the driver's own entry file, and how long this door waits for its
+// answer (AGENTIC_OS_DRIVER_WAIT_MS, default 10 s)
+const driverAt = () => ({
+  door: driverDoor(resolve(dirname(fileURLToPath(import.meta.url)))),
+  waitMs: Number(process.env.AGENTIC_OS_DRIVER_WAIT_MS) || DRIVER_WAIT_MS,
+})
+
+// abort — kill semantics (ADR 5): SIGKILL the orchestrator, then THE
+// DRIVER closes the job's panes and reports what the node said. The door
+// has no hands here (ADR 0019): it writes a request, waits, and the
+// record keeps alive every pane the node did not confirm gone.
+// Returns 0 (every pane confirmed gone), 1 (a pane survived or was not
+// confirmed), or 2 (refused — nothing booked).
+async function abortOne(job) {
+  if (job.state === "retired") {
+    console.error(`abort: ${job.id} is already retired`)
+    return 2
+  }
+  // THE CANONICAL ORACLE DECIDES (gate-r30 principles-201): the raw
+  // record.pid is the raced half — the double-continue residue leaves
+  // the lease's LOSER on the pid field while the winner still beats
+  // the job. The old `pidAlive(job.pid)` test read the dead half,
+  // fell to the declined branch, and booked an abort receipt BESIDE a
+  // live lease holder the oracle counts live — a blind write the
+  // holder's next save clobbers (the split brain the lease mutex
+  // exists to prevent). A live holder means the writer lives: refuse
+  // naming it (the rebirth door's own message), never book beside it.
+  const liveHolder = job.state === "running" && !bookingStale(job, Date.now()) ? liveLeaseHolder(job) : null
+  if (liveHolder && !pidAlive(job.pid)) {
+    console.error(`abort: ${job.id} is held by a live orchestrator (${liveHolder}) — kill or pause it first; one writer per job`)
+    return 2
+  }
+  let killed = null
+  if (job.state === "running" && pidAlive(job.pid)) {
+    try {
+      process.kill(job.pid, "SIGKILL")
+      killed = `killed pid ${job.pid}`
+    } catch (err) {
+      console.error(`abort: could not kill pid ${job.pid} (${err.message}) — declining on record`)
+    }
+    // the driver writes the record only when no program holds the job:
+    // let the kill land first (bounded — a pid that lingers is the
+    // driver's own refusal to book, never a hang)
+    for (let i = 0; i < 40 && pidAlive(job.pid); i++) await sleep(50)
+  }
+  // EVERY pane the job ever booked, not only the open ones: an abort that
+  // booked from intent left panes "dead" that the node still lists. The
+  // record says which are open, and only an open one is closed by id alone.
+  const report = await closeThroughDriver(
+    { sid: job.sid, jid: job.id },
+    job.panes.map((p) => ({ label: p.label, pane: p.pane, open: p.died === undefined })),
+    { ...driverAt(), by: "abort" },
+  )
+  const name = (p) => `${p.label}${p.pane ? ` (pane ${p.pane})` : ""}`
+  for (const o of report.result?.panes ?? []) {
+    if (o.state === "gone" && o.closed) console.log(`abort: pane ${o.label} closed — ${o.why} (seen by the driver)`)
+    else if (o.state === "gone" || o.state === "reused") console.log(`abort: pane ${o.label} is not on the node — ${o.why}`)
+    else console.error(`abort: pane ${o.label} ${o.state === "unknown" ? "NOT CONFIRMED" : "STILL ALIVE"} — ${o.why}${o.pane ? ` (pane ${o.pane})` : ""}`)
+  }
+  if (!report.result && report.survivors.length > 0) {
+    console.error(`abort: ${report.survivors.length} pane(s) NOT CONFIRMED — ${report.why}: ${report.survivors.map(name).join(", ")}`)
+  }
+  // process-level guarantee (2026-10-17 ghost-worker incident): herdr's
+  // registry can forget a pane while its agent process lives on in the
+  // job's run dir, still executing its brief (recreating containers,
+  // re-booking jobs). Anything holding this job's dir dies with the job.
+  try {
+    execFileSync("pkill", ["-9", "-f", job.dir], { timeout: 10_000 })
+  } catch {}
+  // #278 — abort owns its labs: the orchestrator never reaches its finish
+  // seat, so without this every abort leaks 2 registrations. The decline
+  // is terminal too — repros ride out first, as ever.
+  const labs = teardownReviewLabs(job.dir)
+  if (labs) {
+    console.log(`abort: labs dematerialized (#278) — ${labs.rodeOut} repro(s) rode out, ${labs.removed.join(", ")} removed${labs.pruned ? ", worktree metadata pruned" : ""}`)
+  }
+  // the driver may have booked deaths since this door read the record:
+  // the abort lands on what the disk holds now, never on a stale copy
+  abortJob(loadJob(job.sid, job.id) ?? job, killed ?? "declined by user", report.survivors.length, "levy")
+  console.log(`aborted ${job.id} (${killed ? "killed orchestrator; sessions kept — continue resumes" : "declined"}) — ${job.dir}`)
+  return report.survivors.length === 0 ? 0 : 1
+}
+
 async function main() {
   const cmd = process.argv[2]
-  const jobs = listJobs()
 
-  // renewal-by-presence (ADR 0008): living in a registered levy pane
-  // and using the door IS the heartbeat — touch the registration.
-  if (process.env.HERDR_PANE_ID) {
-    const reg = levyPaneByPane(process.env.HERDR_PANE_ID)
-    if (reg) registerLevyPane({ ...reg, at: new Date().toISOString() })
+  // --skill — print the living agent contract (atomic with the door; works
+  // both in a git checkout and in the esbuild-bundled npm binary, with no
+  // OS-disk access so sandboxed agents can always read it)
+  if (cmd === "--skill") {
+    // @ts-ignore — replaced at bundle time by build.mjs define
+    const embedded = typeof __WHL_SKILL_MD__ === "string" ? __WHL_SKILL_MD__ : null
+    if (embedded !== null) {
+      process.stdout.write(embedded)
+      return
+    }
+    const skillPath = join(dirname(fileURLToPath(import.meta.url)), "..", "skills", "yyx-whl", "SKILL.md")
+    if (!existsSync(skillPath)) {
+      console.error(`skill: living contract not found at ${skillPath}`)
+      process.exitCode = 1
+      return
+    }
+    process.stdout.write(readFileSync(skillPath, "utf8"))
+    return
   }
 
   // help — the stage manual's front door (full manual: docs/STAGES.md)
@@ -209,7 +285,13 @@ async function main() {
     }
     console.log(`whitehartlane — the door
 
-  run <folder> [--from <tool>:<sid>]   commission a spur (the levy walks away)
+  spawn --agent <kind> --task <prompt|@file> [--cwd <dir>] [--wait|--from <tool>:<sid>]
+                                       spawn any supported agent on a bounded
+                                       task (opencode, pi, claude, codex,
+                                       gemini, agy, cursor, grok, mock)
+  run <folder> [--from <tool>:<sid>|--wait]
+                                       commission a spur (the levy walks away
+                                       or --wait blocks on wake.json)
   review <repo> [--base <ref>] [--head <ref>] [--trace-dir <dir>]
                                        materialize + levy the adversarial
                                        pre-merge review (PR→merge gap:
@@ -222,6 +304,8 @@ async function main() {
                                        reviewctl --help)
   events | audit | sweep | promote     observation and care
   pause | continue | regrade | fork    the resume ladder
+  abort <job> | abort --all            kill now: the driver closes the job's
+                                       panes and confirms each one gone
   help [stages]                        this text / the stage cheat-sheet
 
   janitor: whl sweep also reaps orphaned zombie watchers (.log.watch
@@ -264,13 +348,159 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
   unit.model → stage.model → [workflow] model (fresh per stage)
 
   dry-run: worker_kind = "mock" — no agent born; checks/gates/grades
-  still fire; a whole program rehearses in seconds, zero tokens`)
+  still fire; a whole program rehearses in seconds, zero tokens
+
+Agent? Run: whl --skill`)
+    return
+  }
+
+  const jobs = listJobs()
+
+  // renewal-by-presence (ADR 0008): living in a registered levy pane
+  // and using the door IS the heartbeat — touch the registration.
+  if (process.env.HERDR_PANE_ID) {
+    const reg = levyPaneByPane(process.env.HERDR_PANE_ID)
+    if (reg) registerLevyPane({ ...reg, at: new Date().toISOString() })
+  }
+
+  if (cmd === "spawn") {
+    const args = process.argv.slice(3)
+    if (args.includes("--help") || args.includes("-h")) {
+      console.log(`whitehartlane spawn — spawn any supported agent on a bounded task
+
+usage:
+  whl spawn --agent <kind> --task <prompt|@file> [options]
+
+required:
+  --agent <kind>            worker agent kind (opencode, pi, claude, codex, gemini, agy, cursor, grok, mock)
+  --task <prompt|@file>     inline task prompt, or @path/to/prompt.md
+  one wake consumer:
+    --wait                  block until wake.json lands (for any agent's tracked background shell)
+    --from <tool>:<sid>     async levy wake (classic herdr/opencode levy)
+    --unattended            explicit fire-and-forget
+
+optional:
+  --cwd <dir>               target workspace (default: cwd; added to roots.txt)
+  --name <slug>             task/spur label
+  --model <provider/model>  model pin (default: zhipuai-coding-plan/glm-5.3-flash for opencode/pi; native default otherwise)
+  --deliverable <file>      deliverable filename in unit dir (default: result.md)
+  --timeout <dur>           deadline (e.g. 15m, 900s, 2h)
+  --root <dir>              extra allowed root (repeatable)
+  --show <place>            Herdr.app placement: sidebar (default, nested under master), left, right, down, tab
+  --runtime <hc|herdr>      force herdr-core/Herdr.app (hc) or legacy herdr
+  --pane <pane-id>          explicit herdr pane id (with --from)
+  --verbose                 stream verbose rail logs
+  --json                    emit machine-readable JSON`)
+      return
+    }
+    const parsed = parseSpawnArgs(args)
+    if (!parsed.ok) {
+      console.error(parsed.why)
+      process.exitCode = 2
+      return
+    }
+    const spec = parsed.value
+    const mat = materializeTaskProgram({
+      agent: spec.agent,
+      task: spec.task,
+      cwd: spec.cwd,
+      name: spec.name,
+      model: spec.model,
+      deliverable: spec.deliverable,
+      deadlineS: spec.deadlineS,
+      extraRoots: spec.extraRoots,
+    })
+    const ready = prepareRun(mat.dir)
+    if (!ready.ok) {
+      console.error(`spawn: ${ready.why}`)
+      process.exitCode = ready.code
+      return
+    }
+    const effectiveSpawner =
+      spec.spawner ??
+      (spec.wait
+        ? { tool: "wait", session_id: `pid-${process.pid}`, since: new Date().toISOString() }
+        : null)
+    if (effectiveSpawner) {
+      ready.job.spawner = effectiveSpawner
+      saveJob(ready.job)
+    }
+    const extraEnv = {}
+    if (spec.verbose) extraEnv.AGENTIC_OS_VERBOSE = "1"
+    if (spec.show) extraEnv.AGENTIC_OS_SHOW = spec.show
+    if (spec.runtime) extraEnv.AGENTIC_OS_RUNTIME = spec.runtime
+    const spawned = spawnRunner(ready.job, import.meta.dirname, {
+      extraEnv: Object.keys(extraEnv).length > 0 ? extraEnv : undefined,
+    })
+    if (!spawned.ok) {
+      abortJob(ready.job, spawned.why, 0, "cli")
+      console.error(`spawn: ${spawned.why}`)
+      process.exitCode = 1
+      return
+    }
+    if (!spec.wait) {
+      if (spec.json) {
+        console.log(
+          JSON.stringify({
+            job: ready.job.id,
+            agent: spec.agent,
+            program: mat.dir,
+            log: ready.log,
+            trace: ready.trace,
+            deliverable: spec.deliverable,
+          }),
+        )
+      } else {
+        console.log(`job: ${ready.job.id}`)
+        console.log(`agent: ${spec.agent}`)
+        console.log(`program: ${mat.dir}`)
+        for (const w of ready.warnings) console.error(`warning: ${w}`)
+        console.log(`log: ${ready.log}`)
+        console.log(`trace: ${ready.trace}`)
+      }
+      return
+    }
+    const result = await waitForJob(
+      { ...ready.job, pid: spawned.pid },
+      {
+        deliverable: spec.deliverable,
+        ...(spec.deadlineS !== undefined ? { timeoutMs: (spec.deadlineS + 30) * 1000 } : {}),
+      },
+    )
+    if (spec.json) {
+      console.log(
+        JSON.stringify({
+          ok: result.ok,
+          outcome: result.outcome,
+          job: ready.job.id,
+          agent: spec.agent,
+          program: mat.dir,
+          deliverable: result.deliverablePath ?? null,
+          wake: result.wake ?? null,
+          report: result.report ?? null,
+          log: ready.log,
+          trace: ready.trace,
+          ...(result.why ? { why: result.why } : {}),
+        }),
+      )
+    } else {
+      console.log(`job: ${ready.job.id}`)
+      console.log(`agent: ${spec.agent}`)
+      console.log(`outcome: ${result.outcome}`)
+      if (result.deliverablePath) console.log(`deliverable: ${result.deliverablePath}`)
+      if (result.wake?.message) console.log(`wake: ${result.wake.message}`)
+      if (result.why) console.error(`why: ${result.why}`)
+      console.log(`log: ${ready.log}`)
+      console.log(`trace: ${ready.trace}`)
+    }
+    process.exitCode = result.ok ? 0 : 1
     return
   }
 
   if (cmd === "run") {
     const args = process.argv.slice(3)
     const verbose = args.includes("--verbose")
+    const wait = args.includes("--wait")
     // ADR 0006: --from <tool>:<session-id> books the spawning levy
     // as the checkpoint — the Job will wake it once at the end. Inside
     // herdr the pane rides along (HERDR_PANE_ID or --pane): the wake's
@@ -284,12 +514,12 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     }
     // A Job nobody hears finishing is an information gap (j-b6067c:
     // levied without --from, its end reached nobody). Book a levy by
-    // default; the humanless path is an explicit choice, not a
-    // forgotten flag.
+    // default; --wait (foreground receipt watcher) or --unattended are
+    // the explicit alternatives.
     const unattended = args.includes("--unattended")
-    if (!spawner && !unattended) {
+    if (!spawner && !wait && !unattended) {
       console.error("run: no levy booked — pass --from <tool>:<session-id> (the Job wakes it exactly once at the end),")
-      console.error("run: or --unattended if truly nobody waits. The durable receipt lands either way; the wake is the gap you are closing.")
+      console.error("run: --wait (block until wake.json lands), or --unattended if truly nobody waits.")
       process.exitCode = 2
       return
     }
@@ -301,7 +531,7 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
         !(paneIdx !== -1 && i === paneIdx + 1),
     )
     if (!folder) {
-      console.error("usage: whitehartlane run <folder> [--from <tool>:<session-id>] [--pane <pane-id>] [--verbose]")
+      console.error("usage: whitehartlane run <folder> [--from <tool>:<session-id>|--wait|--unattended] [--pane <pane-id>] [--verbose]")
       process.exitCode = 2
       return
     }
@@ -311,8 +541,11 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
       process.exitCode = ready.code
       return
     }
-    if (spawner) {
-      ready.job.spawner = spawner
+    const effectiveSpawner =
+      spawner ??
+      (wait ? { tool: "wait", session_id: `pid-${process.pid}`, since: new Date().toISOString() } : null)
+    if (effectiveSpawner) {
+      ready.job.spawner = effectiveSpawner
       saveJob(ready.job)
     }
     const spawned = spawnRunner(ready.job, import.meta.dirname, {
@@ -336,6 +569,13 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     for (const w of ready.warnings) console.error(`warning: ${w}`)
     console.log(`log: ${ready.log}`)
     console.log(`trace: ${ready.trace}`)
+    if (wait) {
+      const result = await waitForJob({ ...ready.job, pid: spawned.pid })
+      console.log(`outcome: ${result.outcome}`)
+      if (result.wake?.message) console.log(`wake: ${result.wake.message}`)
+      if (result.why) console.error(`why: ${result.why}`)
+      process.exitCode = result.ok ? 0 : 1
+    }
     return
   }
 
@@ -379,7 +619,10 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     (with --from/--unattended) levies it: intake gate → 4 lenses
     (principles / tests / momentum, temperature-spread — questions retired 2026-11-05) →
     prove gate (a finding blocks ONLY with a repro failing 2× on HEAD
-    and clean on base) → responsibility divide → cold merge gate
+    and clean on base; after a reject the round reads only the new
+    bytes — each earlier blocked finding rides forward as its own
+    repro, re-run on HEAD first, and still blocks until it passes) →
+    responsibility divide → cold merge gate
     (accept merges — base drift refuses; reject divides feedback per
     responsible worker; verdict at data/review/verdict.json).
 
@@ -407,13 +650,24 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
   hard rules
     - --model is REQUIRED as provider/model when the template's
       temperature pins have nothing to ride (bare ids are refused)
-    - docs-only diffs skip at the door (receipt printed, exit 0)
+    - docs-only diffs skip at the door (receipt printed, exit 0) —
+      unless the round carries earlier findings: their repros still
+      owe this head a verdict
     - a dead/stalled unit is NOT a dead review: re-levy the SAME
       program dir (whl run <dir> --unattended) — the settled fold
       spares done units; never materialize a fresh program to retry.
       If the door refuses because the killed run's Job still reads
       running (a SIGKILL leaves it that way): run "whl sweep" to
       orphan the dead run, then re-levy
+    - the loop is CAPPED: after [stop] max_rounds rejected rounds in a
+      row on a branch (default 2, read from the BASE commit) the next
+      levy is refused — overrule at the last judged head (whl ship
+      <repo> --pr <n> --overrule <file.json>), or ask the owner.
+      --force does NOT lift the cap (it is the off-switch's key);
+      --extra-round is the cap's own: ONE more hunting round, on record
+      — and only one. After that round rejects too, what remains is the
+      overrule door, or the owner raising max_rounds in the trunk's
+      review-gate.toml (a visible, versioned change)
     - reviewers never write the repo; tests are adopted by the fix
       commit (verdict.json adopt[] lists them)
 
@@ -433,7 +687,7 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     if (!positional) {
       console.error("usage: whitehartlane review <repo> [--base <ref>] [--head <ref>] [--model <provider/model>] [--title <s>] [--author <s>]")
       console.error("                               [--merge-cmd <cmd>] [--trace-dir <dir>] [--body-file <f>] [--out <dir>] [--gate-only]")
-      console.error("                               [--from <tool>:<sid> | --unattended] [--pr <n>] [--auto] [--roster <lenses>] [--force]")
+      console.error("                               [--from <tool>:<sid> | --unattended] [--pr <n>] [--auto] [--roster <lenses>] [--force] [--extra-round]")
       process.exitCode = 2
       return
     }
@@ -476,6 +730,36 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     if (args.includes("--force")) {
       console.log("review: --force — the commissioner overrides the project contract on record (auto = false noted in the ledger)")
       appendRefusalRow(resolve(positional), val("head") ?? "HEAD", "--force override — the commissioner levied over auto = false; the contract stands")
+    }
+    // THE ROUND CAP (the owner's ruling: two rounds are the hard
+    // boundary): a branch at [stop] max_rounds rejected rounds levies no
+    // new round. TWO LAWS, TWO KEYS — --force is the off-switch's and
+    // does NOT lift the cap; --extra-round is the cap's own: ONE more
+    // hunting round, on record. Ahead of the gate (no decision row may
+    // promise a levy the cap refuses), before anything is booked.
+    const capRepo = resolve(positional)
+    const capHead = val("head") ?? "HEAD"
+    const cap = roundCapDecision(capRepo, val("base") ?? detectTrunk(capRepo) ?? "master", capHead, { pr: val("pr") })
+    const extraRound = args.includes("--extra-round")
+    if (cap.capped && !(extraRound && cap.extra)) {
+      appendRefusalRow(capRepo, capHead, cap.ledger)
+      console.error(`review: ${cap.why}`)
+      process.exitCode = 2
+      return
+    }
+    if (cap.capped && !gateOnly) {
+      const round = cap.rejected + 1
+      console.log(`review: --extra-round — one more round past the cap, on record (round ${round} of max ${cap.max})`)
+      appendExtraRoundRow({
+        repo: capRepo,
+        head: capHead,
+        headSha: cap.headSha,
+        baseSha: cap.baseSha,
+        by: callerId(),
+        round,
+        max: cap.max,
+        why: `extra round — round ${round} levied over the round cap (${cap.rejected} of max ${cap.max} rejected round(s) on this branch, [stop] max_rounds)`,
+      })
     }
     // the gate runs FIRST (review-gate.ts): facts → one `jev run`
     // (four noul, one per lens) → roster + dropout audit + ledger row.
@@ -834,6 +1118,7 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     if (ready.ok && !ready.skipped && ready.model) {
       console.log(`model: ${ready.model}${ready.modelDefaulted ? " (defaulted: rung 1 of the [fallback] ladder — the cheapest seat; --model overrides)" : ""}`)
     }
+    if (ready.ok && !ready.skipped && ready.spanNote) console.log(`review: ${ready.spanNote}`)
     console.log(`verdict: will land at ${join(ready.dir, "data", "review", "verdict.json")} (the staged run dir carries it)`)
     console.log(`log: ${runReady.log}`)
     console.log(`trace: ${runReady.trace}`)
@@ -854,11 +1139,23 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     }
     const sFlags = new Set(["--pr", "--head", "--base", "--overrule", "--merge-cmd", "--by"])
     const sRepo = sArgs.find((a, i) => i === 0 || (a && !a.startsWith("-") && !sFlags.has(sArgs[i - 1])))
-    const usage = () => {
-      console.error("usage: whitehartlane ship <repo> --pr <n> --overrule <file.json> [--base <trunk>] [--head <ref>] [--merge-cmd <cmd>] [--by <who>]")
-      console.error("       the overrule file: { \"<finding-id>\": \"one line why\", … } — every blocked finding answered")
+    const verifyFix = sArgs.includes("--verify-fix")
+    const usageText = [
+      "usage: whitehartlane ship <repo> --pr <n> (--overrule <file.json> | --verify-fix) [--base <trunk>] [--head <ref>] [--merge-cmd <cmd>] [--by <who>]",
+      "       the overrule file: { \"<finding-id>\": \"one line why\", … } — every blocked finding answered",
+      "       --verify-fix: a head NEWER than the last reject — every blocked finding's own repro must pass on it (twice, on a detached checkout); the fix commits are not re-reviewed",
+    ].join("\n")
+    if (sArgs.includes("--help") || sArgs.includes("-h")) {
+      console.log(usageText)
+      return
     }
-    if (!sRepo || !sVal("pr") || !sVal("overrule")) {
+    const usage = () => console.error(usageText)
+    if (sVal("overrule") && verifyFix) {
+      console.error("ship: --overrule and --verify-fix are two doors — pass one")
+      process.exitCode = 2
+      return
+    }
+    if (!sRepo || !sVal("pr") || (!sVal("overrule") && !verifyFix)) {
       usage()
       process.exitCode = 2
       return
@@ -900,8 +1197,21 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     // repoRounds counts HEADS, not rows (momentum-9201's twin seat):
     // the caller fed the verdict-row count, so a re-levy at unchanged
     // bytes still opened the override through the repoRounds door.
-    const repoRounds = new Set(verdictsForBranch(repoAbs, headSha, { base: baseSha }).map((r) => r.verdict.head)).size
-    const check = shipCheck({ headSha, overruleFile: sVal("overrule"), rounds, repoRounds, minRounds: stopCfg.minRounds })
+    const branch = verdictsForBranch(repoAbs, headSha, { base: baseSha })
+    const repoRounds = new Set(branch.map((r) => r.verdict.head)).size
+    // --verify-fix is the other door: a fix no next round can judge
+    // ships on its own proof — every blocked finding's repro passes on
+    // the new head (src/doors/verify-fix.ts) — then the same guards
+    let check, stop
+    if (verifyFix) {
+      const target = fixTarget(repoAbs, headSha, branch)
+      if (target.ok) console.log(`ship: verifying fix — ${target.verdict.blocked.length} blocked finding(s) of the last verdict, their repros re-run on ${headSha.slice(0, 12)} (detached checkout)`)
+      const verified = target.ok ? verifyRepros({ repo: repoAbs, headSha, verdict: target.verdict, verdictPath: target.path }) : target
+      if (verified.degraded) console.error(`ship: ${verified.degraded}`)
+      check = verified.ok && target.ok ? { ok: true, verdict: target.verdict, passes: verified.passes } : verified
+    } else {
+      check = shipCheck({ headSha, overruleFile: sVal("overrule"), rounds, repoRounds, minRounds: stopCfg.minRounds })
+    }
     if (!check.ok) {
       console.error(`ship: ${check.why}`)
       process.exitCode = check.code
@@ -914,12 +1224,13 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     // owner is sovereign either way — but it is recorded beside the
     // override forever: eligible overrules and stubborn overrules are
     // distinguishable in the ledger (the honesty trail)
-    const branchVerdicts = verdictsForBranch(repoAbs, headSha, { base: baseSha })
-    const stop = stopEligibility(
-      branchVerdicts.slice().reverse().map((h) => h.verdict.blocked),
-      stopCfg,
-    )
-    console.log(`ship: the gate's stop rule — ${stop.why}`)
+    if (!verifyFix) {
+      stop = stopEligibility(
+        branch.slice().reverse().map((h) => h.verdict.blocked),
+        stopCfg,
+      )
+      console.log(`ship: the gate's stop rule — ${stop.why}`)
+    }
     // THE BASE'S HALF (principles-45 / questions-34): this door is a
     // SECOND merge site, and until now it kept only the HEAD half of
     // merge.sh's drift guards — a base that moved during the review
@@ -970,7 +1281,7 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     }
     // the merged bytes ARE the judged bytes (the momentum-200 class,
     // overrule arm): a verdict about old shas must not bless a moved head
-    const by = sVal("by") ?? (process.env.OPENCODE_SESSION_ID ? `opencode:${process.env.OPENCODE_SESSION_ID}` : process.env.USER ?? "unknown")
+    const by = sVal("by") ?? callerId()
     const pr = sVal("pr")
     // NEVER STALE BYTES AT THE MERGE BOUNDARY (momentum-500, principles-16,
     // tests-10011): the verdict judged one sha; `gh pr merge <n>` merges
@@ -983,13 +1294,15 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     } catch {
       prHead = ""
     }
-    const judgedSha = check.verdict.head ?? headSha
+    const judgedSha = verifyFix ? headSha : (check.verdict.head ?? headSha)
     if (prHead !== judgedSha) {
-      console.error(`ship: the PR is at ${prHead.slice(0, 12) || "(unverifiable)"} but the verdict judged ${judgedSha.slice(0, 12)} — bytes no verdict judged would ride the override. Re-review the moved head, then ship.`)
+      console.error(verifyFix
+        ? `ship: the PR is at ${prHead.slice(0, 12) || "(unverifiable)"} but the repros passed on ${judgedSha.slice(0, 12)} — bytes nothing verified would ride the merge; re-verify the moved head`
+        : `ship: the PR is at ${prHead.slice(0, 12) || "(unverifiable)"} but the verdict judged ${judgedSha.slice(0, 12)} — bytes no verdict judged would ride the override. Re-review the moved head, then ship.`)
       process.exitCode = 1
       return
     }
-    const mergeCmd = sVal("merge-cmd") ?? `gh pr merge ${pr} --merge --subject "pr-review: override-merge (#${pr})"`
+    const mergeCmd = sVal("merge-cmd") ?? `gh pr merge ${pr} --merge --subject "pr-review: ${verifyFix ? "verified-fix" : "override"}-merge (#${pr})"`
     try {
       execFileSync("sh", ["-c", mergeCmd], { cwd: repoAbs, encoding: "utf8", timeout: 120_000 })
     } catch (err) {
@@ -1013,13 +1326,25 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
       hot: ledgerRow.hotFiles,
       ps: null,
       roster: [],
-      action: "override",
+      action: verifyFix ? "verify-fix" : "override",
       audit: false,
       // the stop rule's fact beside the override (2026-11-01): eligible
       // overrules and against-the-rule overrules stay distinguishable
-      stop: stop.why,
+      stop: stop?.why,
+      ...(verifyFix ? { note: `verified fix — ${check.passes.length} of ${check.passes.length} findings resolved by their own repros; the fix commits were not re-reviewed` } : {}),
     })
-    const c = ghPrComment(pr, repoAbs, overruleComment({ pr, verdict: check.verdict, overrules: check.overrules, by, stop: stop.why }))
+    const c = ghPrComment(
+      pr,
+      repoAbs,
+      verifyFix
+        ? verifiedFixComment({ pr, verdict: check.verdict, headSha, by, passes: check.passes })
+        : overruleComment({ pr, verdict: check.verdict, overrules: check.overrules, by, stop: stop.why }),
+    )
+    if (verifyFix) {
+      if (!c.ok) console.error(`ship: merged, but the verified-fix receipt did not reach PR #${pr} (${c.out.split("\n")[0]}) — the ledger row stands; post the receipt by hand`)
+      console.log(`ship: PR #${pr} merged — verified fix: ${check.passes.length} of ${check.passes.length} finding(s) resolved by their own repros (the fix commits were not re-reviewed), receipt ${c.ok ? "on the PR" : "not delivered"}, ledger row written`)
+      return
+    }
     if (!c.ok) {
       console.error(`ship: merged, but the overrule receipt did not reach PR #${pr} (${c.out.split("\n")[0]}) — the ledger row stands; post the receipt by hand`)
       console.log(`ship: PR #${pr} merged under override — ${Object.keys(check.overrules).length} finding(s) overruled (round ${check.rounds}), receipt not delivered, ledger row written`)
@@ -1192,8 +1517,19 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
       cleanRefusal,
       cleanRefusal ? "refused a program-less dir by name (fatal: no workflow.toml)" : `probe rc=${probe.status} without the named refusal: ${(probe.stderr ?? "").split("\n")[0]}`,
     )
-    const shep = spawnSync("shep", ["status"], { encoding: "utf8", timeout: 10_000 })
-    say("shep panes", shep.status === 0, shep.status === 0 ? `${(shep.stdout.match(/^\s*\S+\s+\S+/gm) ?? []).length} pane row(s)` : `shep status rc=${shep.status} — is the multiplexer up?`)
+    const look = await lookThroughDriver({ ...driverAt(), by: "doctor" })
+    const off = process.env.AGENTIC_OS_DRIVER === "0"
+    say(
+      "node",
+      look.node !== null || off,
+      look.node
+        ? look.node.agents
+          ? `asked through the driver: ${look.node.panes?.length ?? "?"} pane(s), ${look.node.agents.length} agent(s)`
+          : "the driver answered, the node did not — is the multiplexer up?"
+        : off
+          ? "not asked — the driver is off (AGENTIC_OS_DRIVER=0)"
+          : look.why,
+    )
     say("OS disk", jobs.length >= 0, `${jobs.length} job record(s) under ${process.env.AGENTIC_OS_HOME ?? "~/.local/share/whitehartlane"}`)
     // THE stale-booking oracle (store.ts bookingStale) — same answer
     // as the sweep and the booking probe (r18 principles-11)
@@ -1208,16 +1544,29 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
   }
 
   if (cmd === "audit") {
-    const live = shepStatus()
+    // WHAT IS ALIVE IS WHAT THE NODE LISTS, asked through the driver.
+    // The door reads no registry: one can list panes the node no longer
+    // has (2026-12-14: 55 of its 55 rows were ghosts), and its header
+    // lines once read as 106 panes.
+    const look = await lookThroughDriver({ ...driverAt(), by: "audit" })
+    if (!look.node?.agents) {
+      console.error(`audit: the node was not asked — ${look.node ? "it did not answer agent list" : look.why}`)
+      process.exitCode = 2
+      return
+    }
+    const live = look.node.agents.map((a) => ({ label: a.name, pane: a.pane }))
     const admitted = new Set([
       ...jobs.flatMap((job) => job.panes.map((p) => p.label)),
       ...allLevyPanes().map((r) => r.pane),
     ])
     const bastards = live.filter((p) => !admitted.has(p.label))
     const stalled = jobs.filter((job) => bookingStale(job, Date.now()))
-    console.log(`panes live in shep: ${live.length}; admitted by Jobs: ${live.length - bastards.length}`)
+    const openBooked = new Set(jobs.flatMap((job) => job.panes.filter((p) => p.died === undefined).map((p) => p.label)))
+    const bookedAlive = live.filter((p) => openBooked.has(p.label)).length
+    console.log(`panes on the node: ${look.node.panes?.length ?? "?"}; agents: ${live.length}; admitted by Jobs: ${live.length - bastards.length}`)
+    console.log(`Jobs book ${openBooked.size} open pane(s); ${bookedAlive} of them are on the node`)
     for (const pane of bastards) {
-      console.log(`UNADMITTED ${pane.label} (${pane.pane}) — no booked birth; retire it: shep retire ${pane.label}`)
+      console.log(`UNADMITTED ${pane.label} (${pane.pane}) — live on the node, booked by no Job; whitehartlane sweep closes whl's own`)
     }
     for (const job of stalled) {
       console.log(`STALLED ${job.id} — orchestrator pid ${job.pid} is gone; run: whitehartlane sweep`)
@@ -1240,7 +1589,13 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
   }
 
   if (cmd === "sweep") {
-    const live = shepStatus()
+    // what is live comes from THE NODE, through the driver — never a
+    // registry (ADR 0019)
+    const look = await lookThroughDriver({ ...driverAt(), by: "sweep" })
+    const live = look.node?.agents?.map((a) => ({ label: a.name, pane: a.pane })) ?? []
+    if (!look.node?.agents) {
+      console.log(`sweep: the node was not asked (${look.node ? "it did not answer agent list" : look.why}) — no pane is counted live, none is closed`)
+    }
     let swept = 0
     for (const job of jobs) {
       if (job.state !== "running") continue
@@ -1284,18 +1639,42 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     // the retro pass must never kill a park's restart material.
     const retro = retroClosure(live, jobs)
     let retroClosed = 0
-    for (const d of retro.filter((x) => x.close)) {
-      const r = retirePanesVerified([d.label], shepRun)
-      if (r.closed.length > 0) {
-        retroClosed += 1
-        console.log(`retro: closed ${d.label} — ${d.why}`)
-      } else {
-        console.error(`retro: ${d.label} retire REFUSED (${r.refused[0]?.why}) — close by hand: shep retire ${d.label}`)
+    let retroLeft = 0
+    if (look.node?.agents) {
+      // one request per owning Job, and one for the panes no Job claims
+      const groups = new Map()
+      for (const d of retro.filter((x) => x.close)) {
+        const owner = jobs.find((j) => j.panes.some((p) => p.label === d.label))
+        const key = owner ? `${owner.sid}/${owner.id}` : "no Job"
+        if (!groups.has(key)) groups.set(key, { owner, panes: [] })
+        groups.get(key).panes.push({
+          label: d.label,
+          pane: live.find((p) => p.label === d.label)?.pane,
+          open: owner ? owner.panes.find((p) => p.label === d.label)?.died === undefined : false,
+        })
+      }
+      for (const { owner, panes } of groups.values()) {
+        const report = await closeThroughDriver(owner ? { sid: owner.sid, jid: owner.id } : undefined, panes, { ...driverAt(), by: "sweep" })
+        for (const o of report.result?.panes ?? []) {
+          const why = retro.find((x) => x.label === o.label)?.why ?? ""
+          if (o.state === "gone" || o.state === "reused") {
+            retroClosed += 1
+            console.log(`retro: closed ${o.label} — ${why}`)
+          } else {
+            retroLeft += 1
+            console.error(`retro: ${o.label} NOT closed (${o.state}: ${o.why}) — ${why}`)
+          }
+        }
+        if (!report.result && report.survivors.length > 0) {
+          retroLeft += report.survivors.length
+          console.error(`retro: ${report.survivors.length} pane(s) NOT CONFIRMED — ${report.why}`)
+        }
       }
     }
     const parts = []
     if (swept > 0) parts.push(`${swept} Job(s) parked for a continue decision`)
     if (retroClosed > 0) parts.push(`${retroClosed} dead pane(s) closed (retro, #143)`)
+    if (retroLeft > 0) parts.push(`${retroLeft} dead pane(s) NOT closed (retro)`)
     // THE JANITOR (momentum-3105/3106): the every-end watcher rule on
     // the daemon's own clock — a hard-killed run's orphaned fixture
     // watcher is reaped here even if no test ever runs again. Every
@@ -1304,6 +1683,7 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
     const reaped = sweepZombies({ spareInFlight: true, actor: "janitor", quiet: true })
     if (reaped > 0) parts.push(`${reaped} zombie watcher(s) reaped (janitor kill log: ${killLogPath()})`)
     console.log(parts.length === 0 ? "sweep: nothing to finish" : `sweep: ${parts.join("; ")}`)
+    if (retroLeft > 0) process.exitCode = 1
     return
   }
 
@@ -1764,93 +2144,32 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
   }
 
   if (cmd === "abort") {
-    const jid = process.argv[3]
-    const job = jobs.find((j) => j.id === jid)
-    if (!jid || !job) {
-      console.error(`abort: no such Job '${jid ?? ""}' — run: whitehartlane jobs`)
-      process.exitCode = 2
+    // `abort --all` runs the same law over every running Job. Each is
+    // re-read from disk — the list was built when the door opened, and
+    // another writer may have flipped a record since.
+    const all = process.argv[3] === "--all"
+    const targets = all ? jobs.filter((j) => j.state === "running") : jobs.filter((j) => j.id === process.argv[3])
+    if (targets.length === 0) {
+      if (all) console.log("abort --all: no running Job")
+      else console.error(`abort: no such Job '${process.argv[3] ?? ""}' — run: whitehartlane jobs`)
+      process.exitCode = all ? 0 : 2
       return
     }
-    if (job.state === "retired") {
-      console.error(`abort: ${job.id} is already retired`)
-      process.exitCode = 2
-      return
+    const parked = jobs.filter((j) => j.state === "paused" || j.state === "orphaned").length
+    let worst = 0
+    for (const listed of targets) {
+      worst = Math.max(worst, await abortOne(loadJob(listed.sid, listed.id) ?? listed))
     }
-    // THE CANONICAL ORACLE DECIDES (gate-r30 principles-201): the raw
-    // record.pid is the raced half — the double-continue residue leaves
-    // the lease's LOSER on the pid field while the winner still beats
-    // the job. The old `pidAlive(job.pid)` test read the dead half,
-    // fell to the declined branch, and booked an abort receipt BESIDE a
-    // live lease holder the oracle counts live — a blind write the
-    // holder's next save clobbers (the split brain the lease mutex
-    // exists to prevent). A live holder means the writer lives: refuse
-    // naming it (the rebirth door's own message), never book beside it.
-    const liveHolder = job.state === "running" && !bookingStale(job, Date.now()) ? liveLeaseHolder(job) : null
-    if (liveHolder && !pidAlive(job.pid)) {
-      console.error(`abort: ${job.id} is held by a live orchestrator (${liveHolder}) — kill or pause it first; one writer per job`)
-      process.exitCode = 2
-      return
+    if (all) {
+      console.log(
+        `abort --all: ${targets.length} running Job(s) handled${parked > 0 ? `; ${parked} parked Job(s) (paused or orphaned) left alone — abort those by id` : ""}`,
+      )
     }
-    if (job.state === "running" && pidAlive(job.pid)) {
-      // kill semantics (ADR 5): SIGKILL — the orchestrator cannot book,
-      // so the CLI books the abort and retires the panes itself.
-      // Unfinished units stay open; their booked sessions survive for a
-      // later continue. (SIGTERM is pause, not abort.)
-      try {
-        process.kill(job.pid, "SIGKILL")
-      } catch (err) {
-        console.error(`abort: could not kill pid ${job.pid} (${err.message}) — declining on record`)
-      }
-      const live = shepStatus()
-      // #119 — a retire that can fail, NAMED: the old swallow-catch ran
-      // `shep retire` in a try{}, booked the pane dead via killPane
-      // anyway, and a refused retire read as success while the real
-      // pane lived on as a zombie (eight survived overnight,
-      // 2026-10-14). The verified retire prunes and retries once; a
-      // pane that still refuses is printed LOUDLY — a booked death is
-      // never silent, and the record's killPane booking is the job
-      // record's own truth, not the fleet's.
-      const pending = job.panes.filter((p) => p.died === undefined).map((p) => p.label)
-      const { refused } = retirePanesVerified(pending, shepRun)
-      for (const r of refused) {
-        console.error(`abort: pane ${r.label} retire REFUSED (${r.why}) — it survives as a zombie; close by hand: shep retire ${r.label}`)
-      }
-      for (const pane of job.panes.filter((p) => p.died === undefined)) {
-        killPane(job, pane.label)
-      }
-      // process-level guarantee (2026-10-17 ghost-worker incident): herdr's
-      // registry can forget a pane while its agent process lives on in the
-      // job's run dir, still executing its brief (recreating containers,
-      // re-booking jobs). Anything holding this job's dir dies with the job.
-      try {
-        execFileSync("pkill", ["-9", "-f", job.dir], { timeout: 10_000 })
-      } catch {}
-      // #278 — abort owns its labs too: the killed orchestrator never
-      // reaches its finish seat, and merge.sh's trap never runs (no
-      // merge stage); without this, every CLI abort leaks 2
-      // registrations (the j-152880 receipt: killed, aborted, and the
-      // base/head labs still stood)
-      const labs = teardownReviewLabs(job.dir)
-      if (labs) {
-        console.log(`abort: labs dematerialized (#278) — ${labs.rodeOut} repro(s) rode out, ${labs.removed.join(", ")} removed${labs.pruned ? ", worktree metadata pruned" : ""}`)
-      }
-      abortJob(job, `killed pid ${job.pid}`, 0, "levy")
-      console.log(`aborted ${job.id} (killed orchestrator; sessions kept — continue resumes) — ${job.dir}`)
-      return
-    }
-    const live = shepStatus()
-    // the DECLINE is terminal too (#278): a parked job's labs die with
-    // the decision to not continue — repros ride out first, as ever
-    const labs = teardownReviewLabs(job.dir)
-    if (labs) {
-      console.log(`abort: labs dematerialized (#278, decline) — ${labs.rodeOut} repro(s) rode out, ${labs.removed.join(", ")} removed${labs.pruned ? ", worktree metadata pruned" : ""}`)
-    }
-    abortJob(job, "declined by user", livePanesOf(job, live).length, "levy")
-    console.log(`aborted ${job.id} (declined) — ${job.dir}`)
+    process.exitCode = worst
     return
   }
 
-  console.error("usage: whitehartlane run <folder> | jobs | events [sid] | audit | sweep | pause <jid> [--wait 2m] | abort <jid> | continue <jid> | fork <jid> | register --from <tool>:<sid> | plugin install|uninstall|status | promote <jid>")
+  console.error("usage: whitehartlane run <folder> | jobs | events [sid] | audit | sweep | pause <jid> [--wait 2m] | abort <jid> | abort --all | continue <jid> | fork <jid> | register --from <tool>:<sid> | plugin install|uninstall|status | promote <jid>")
   process.exitCode = 2
 }
 

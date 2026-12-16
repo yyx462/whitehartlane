@@ -149,7 +149,7 @@ type LedgerRow = {
   /** the configured universe this decision trimmed within (absent on
    * rows whose project declared no roster — all four by definition) */
   universe?: Lens[]
-  action: "skip" | "review" | "override"
+  action: "skip" | "review" | "override" | "verify-fix"
   audit: boolean
   // the band that made the decision (absent on rows older than the
   // band table — they were all medium by definition)
@@ -157,11 +157,20 @@ type LedgerRow = {
   // the stop rule's fact beside an override (absent on older rows):
   // eligible / not-eligible + the measured why
   stop?: string
+  // a verified fix's receipt beside its row (absent on every other row)
+  note?: string
 }
 
 export function appendLedgerRow(row: Omit<LedgerRow, "ts">, path = ledgerPath()): void {
   // the parent is created at write time (gate-r2 tests-1): a first
   // decision on a fresh machine must mint the ledger, not ENOENT
+  mkdirSync(dirname(path), { recursive: true })
+  appendFileSync(path, JSON.stringify({ ts: new Date().toISOString(), ...row }) + "\n")
+}
+
+// the parent is created at write time (gate-r2 tests-1): a first
+// decision on a fresh machine must mint the ledger, not ENOENT
+const appendRow = (path: string, row: Record<string, unknown>): void => {
   mkdirSync(dirname(path), { recursive: true })
   appendFileSync(path, JSON.stringify({ ts: new Date().toISOString(), ...row }) + "\n")
 }
@@ -172,8 +181,17 @@ export function appendLedgerRow(row: Omit<LedgerRow, "ts">, path = ledgerPath())
 // roster: nothing was reviewed, and the row must never read like a
 // decision that was.
 export function appendRefusalRow(repo: string, head: string, why: string, path = ledgerPath()): void {
-  mkdirSync(dirname(path), { recursive: true })
-  appendFileSync(path, JSON.stringify({ ts: new Date().toISOString(), repo, head, action: "refused", why }) + "\n")
+  appendRow(path, { repo, head, action: "refused", why })
+}
+
+// the round cap's override row: --extra-round levied ONE more round past
+// [stop] max_rounds — who asked, which lineage, which round. The refusal
+// row's classless shape; a GRANTED round's action, never "refused".
+export function appendExtraRoundRow(
+  row: { repo: string; head: string; headSha: string; baseSha: string; by: string; round: number; max: number; why: string },
+  path = ledgerPath(),
+): void {
+  appendRow(path, { ...row, action: "extra-round" })
 }
 
 function verdictRedsByHeadSha(): Map<string, { red: boolean }> {

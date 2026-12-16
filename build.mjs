@@ -11,6 +11,7 @@
 // the plugin verb, and levy's orchestratorRoot):
 //   dist/whitehartlane.mjs        entry (npm bins whl + whitehartlane)
 //   dist/orchestrator             runner door, levy-spawned, sibling of the entry
+//   dist/driver                   the driver, door-spawned, sibling of the entry
 //   dist/jev-prompts/             join(srcDir, "jev-prompts")
 //   <pkg>/jev-tuner/gates/        join(dir, "..", "jev-tuner", "gates")
 //   <pkg>/global/workflow.toml    REPO_DIR = join(dir, "..")
@@ -40,8 +41,17 @@ function door(file) {
   return { stdin: { contents, resolveDir: "bin", sourcefile: `${file}.ts`, loader: "ts" } }
 }
 
-await build({ ...common, ...door("whitehartlane"), outfile: "dist/whitehartlane.mjs", banner: { js: "#!/usr/bin/env node" } })
+await build({
+  ...common,
+  ...door("whitehartlane"),
+  outfile: "dist/whitehartlane.mjs",
+  banner: { js: "#!/usr/bin/env node" },
+  define: {
+    __WHL_SKILL_MD__: JSON.stringify(readFileSync("skills/yyx-whl/SKILL.md", "utf8")),
+  },
+})
 await build({ ...common, ...door("orchestrator"), outfile: "dist/orchestrator" })
+await build({ ...common, ...door("driver"), outfile: "dist/driver" })
 
 // Data the bundle resolves relative to its own location.
 cpSync("src/jev/jev-prompts", "dist/jev-prompts", { recursive: true })
@@ -50,3 +60,4 @@ cpSync("src/jev/jev-prompts", "dist/jev-prompts", { recursive: true })
 // bit the global shim dies with EACCES.
 chmodSync("dist/whitehartlane.mjs", 0o755)
 chmodSync("dist/orchestrator", 0o755)
+chmodSync("dist/driver", 0o755)

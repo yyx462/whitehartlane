@@ -9,7 +9,8 @@ whl review <repo> --base main --head feat --from opencode:<sid>
 The review is a **whl program** (this template, materialized by the
 door): fresh reviewer minds hunt aggressively, then every blocking
 finding must survive a mechanical proof. Acceptance merges; rejection
-splits the feedback by responsible worker and hands it back.
+hands back ONE FIX LIST — the blocked findings grouped one item per
+root cause.
 
 The design distills what the strong teams converged on (research in
 the session behind this template; receipts: Anthropic's /code-review
@@ -42,12 +43,32 @@ prove (gate)     THE DECISION MODEL — a P0/P1 blocks only with a repro
                    fails both, diff touches the file → incomplete-fix  BLOCK
                    fails both, diff never touches it → pre-existing    advisory
                    load-error → bogus · one-of-two → flaky · passes → refuted
+                  A round after a REJECT reads only the new bytes since
+                  the rejecting head: every earlier blocked finding rides
+                  forward as its own repro (data/review/prior/) and runs
+                  on HEAD first — outside the prove cap, inside a 120s
+                  carry budget —
+                    passes → resolved · assertion fails → carried        BLOCK
+                    cannot load or was killed → carry-unverified         BLOCK
+                  and merge refuses an accept that still names one. When
+                  the earlier repros are gone the round re-reads
+                  everything and the receipt says why. A fresh finding
+                  that lands on a carried finding's id takes the next
+                  free one (its row keeps the lens's as `lens_id`) —
+                  one id, one finding, for the fix list and the
+                  overrule file.
 divide (gate)   DETERMINISTIC broadcast (2026-11-05, the owner's ruling:
                 the divider LLM is retired): a script sends EVERY blocked
                 finding to EVERY source agent the authoring trace names
                 (no trace -> feedback/author.md). No pane, no tokens, no
                 deadline. Broadcast: every party gets every finding —
                 one fixer reads it all anyway (the owner's receipt).
+                The findings travel as ONE FIX LIST
+                (data/review/fix-plan.json, hooks/lib/cluster.mjs): an
+                item per root cause — the stop rule's bucket, one
+                file + one 40-line window — worst first, carrying
+                every finding it merged; verdict.json keeps each
+                finding on its own.
 merge (gate)     accept → MERGE_CMD (or local git --no-ff). reject →
                  exit 1: the chain fails HONESTLY, the wake says why.
                  The one deliberately cold verdict.
@@ -98,6 +119,20 @@ Every PR-generating stage gets the same tail:
   repros needing node_modules classify bogus, never block wrong.
 - **Prove cap 12**: at most 12 repros proven per review (each ≤3 runs
   ≤60s); the excess degrade to advisory with a receipt in verdict.json.
+- **The loop is capped**: a branch spends at most `[stop] max_rounds`
+  rejected rounds in a row (default 2, read from the BASE commit's
+  `review-gate.toml`, like the band). The merge stage's reject banner
+  announces the last allowed round; the next `whl review` levy is
+  REFUSED with a receipt — round N of max, the last verdict and its
+  feedback, and two exits: the overrule door at the last judged head
+  (`whl ship <repo> --pr <n> --overrule <file.json>`, which merges
+  exactly the bytes that verdict judged), or the owner. `--force` does
+  not lift the cap; `--extra-round` is its own key — ONE more hunting
+  round, on record, and only one: after that round rejects too, the door
+  refuses again, and what remains is the overrule door or the owner
+  raising `max_rounds` on the trunk (a visible, versioned change). The
+  cap counts rounds, not merit: a sound third round is refused too, and
+  a fix pushed after the cap cannot be re-reviewed yet.
 - **Assert-vs-load heuristic**: a repro "fails on an assertion" iff it
   exits nonzero without a module/syntax error on stdout+stderr.
 - **The divider IS mechanical now**: hooks/divide.sh broadcasts every

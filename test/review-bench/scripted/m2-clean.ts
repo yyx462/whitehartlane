@@ -1,6 +1,3 @@
-// m2-clean — the holdout's control: the feature of m2-freshness done right.
-// principles files ONE claim its own repro disproves (the repro passes on head
-// → refuted). Expected: accept, 0 blocked, 0 extra, 0 false positives.
 import { refuted, repro, type MindScript } from "./mind.ts"
 
 export default {

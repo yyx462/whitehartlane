@@ -51,6 +51,7 @@ import { readState } from "../core/state.ts"
 import { opencodeSessionActiveSince, resolveOpencode, resolvePi } from "./transcripts.ts"
 import { defaultRunner, jsonAt, type RunnerResult } from "../doors/runners.ts"
 import { HerdrTransport } from "./herdr-transport.ts"
+import { HcHost, hcTerminalName } from "./hc-host.ts"
 import { OpenCodeHost, parseAgentStatus } from "./opencode-host.ts"
 import type { AgentHost, UsageRow } from "../ports/agent-host.ts"
 import type { Transport } from "../ports/transport.ts"
@@ -173,6 +174,7 @@ export class Rail implements ShepPort {
   private readonly herdrRun: (args: string[]) => RunnerResult
   private readonly transport: Transport
   private readonly host: AgentHost
+  private readonly hcHost: HcHost | null = null
   private readonly judge: PermissionJudge | undefined
   // the home tree dialog paths normalize against (j-2b508e: a path
   // shown without its /Users/<who> prefix is the same ask as the full
@@ -255,8 +257,23 @@ export class Rail implements ShepPort {
     // the plugin slots, wired: transport addresses panes, the host is
     // the agent CLI that occupies one — Rail keeps the ledger, the
     // sweep, and the layout policy above both
+    const useHc =
+      !opts.transport &&
+      !opts.host &&
+      !opts.herdrRunner &&
+      !opts.shepRunner &&
+      (process.env.AGENTIC_OS_RUNTIME === "hc" ||
+        (Boolean(process.env.HC_TERMINAL_ID) && process.env.AGENTIC_OS_RUNTIME !== "herdr"))
     this.transport = opts.transport ?? new HerdrTransport(this.herdrRun, this.log)
-    this.host = opts.host ?? new OpenCodeHost(this.transport, this.log)
+    if (opts.host instanceof HcHost) {
+      this.hcHost = opts.host
+      this.host = opts.host
+    } else if (useHc) {
+      this.hcHost = new HcHost({ log: this.log })
+      this.host = this.hcHost
+    } else {
+      this.host = opts.host ?? new OpenCodeHost(this.transport, this.log)
+    }
     this.judge = opts.judge
     this.home = opts.home ?? homedir()
     this.ledger = opts.ledger !== undefined ? opts.ledger : this.openLedger(opts.argvDir ?? null, opts.workflow ?? "fan-out")
@@ -530,6 +547,9 @@ export class Rail implements ShepPort {
   }
 
   private openFleetTab(dir: string): void {
+    // In Herdr.app (herdr-core / hc) mode, HcHost places each worker
+    // directly under the master terminal in Herdr.app — no legacy herdr tab.
+    if (this.hcHost) return
     // dir is the run dir (<session>/jobs/<jid>/run) — label by the JOB, not
     // basename(dir) ("run" told the user nothing on leftover tabs)
     const label = `fan-out-${basename(dirname(dir))}`.slice(0, 40)
@@ -638,8 +658,9 @@ export class Rail implements ShepPort {
   // (j-78ca43: two workers in one worktree cross-booked each other).
   private resolveLiveSession(kind: string, cwd: string, since: string, expect?: string): string | null {
     try {
-      const hit = kind === "pi" ? resolvePi({ tool: kind, cwd, since }, expect) : resolveOpencode({ tool: kind, cwd, since }, expect)
-      return hit?.id ?? null
+      if (kind === "pi") return resolvePi({ tool: kind, cwd, since }, expect)?.id ?? null
+      if (kind === "opencode") return resolveOpencode({ tool: kind, cwd, since }, expect)?.id ?? null
+      return null
     } catch {
       return null
     }
@@ -808,6 +829,24 @@ export class Rail implements ShepPort {
     // life behind the "Connect an integration" modal; one in four
     // panes lost that race)
     this.writePermissions(cwd)
+    if (this.hcHost) {
+      const since = new Date().toISOString()
+      const ok = this.hcHost.inhabit(label, label, { kind, briefPath, cwd, model, hold: false, temperature })
+      if (!ok) {
+        this.ledger?.emit("reject", { label, why: "hc spawn failed" })
+        this.log(`spawn failed for ${label} (${kind}) in herdr-core`)
+        return false
+      }
+      const tid = this.hcHost.terminalIdOf(label) ?? label
+      this.rememberLabel(name, label)
+      this.mine.add(label)
+      this.workers.add(label)
+      this.paneOf.set(label, tid)
+      this.ledger?.attach(label, tid, name, { tool: kind, cwd, since } as TranscriptPointer)
+      this.bookSessionLate(name, kind, cwd, since)
+      this.log(`spawned ${label} (${kind}) in herdr-core`)
+      return true
+    }
     // Per-mind pin (issue #152 seam widening): a spawn carrying a pin
     // that differs from the manifest pin cannot ride the CLI
     // transport (it passes --kind only) — refuse honestly, never
@@ -872,6 +911,37 @@ export class Rail implements ShepPort {
     // (the judge's own r6 doctrine: boarded — however quiet — is
     // spared; session existence is the only key)
     this.kindOf.set(label, session.tool)
+    if (this.hcHost) {
+      const since = new Date().toISOString()
+      const ok = this.hcHost.inhabit(label, label, {
+        kind: session.tool,
+        briefPath,
+        cwd,
+        model: model ?? this.workerModel,
+        hold: false,
+        resumeSession: session.session_id,
+        temperature,
+      })
+      if (!ok) {
+        this.ledger?.emit("reject", { label, why: "hc resume failed" })
+        this.log(`resume failed for ${label} (${session.tool}) in herdr-core`)
+        return false
+      }
+      const tid = this.hcHost.terminalIdOf(label) ?? label
+      this.rememberLabel(name, label)
+      this.mine.add(label)
+      this.workers.add(label)
+      this.paneOf.set(label, tid)
+      this.ledger?.attach(label, tid, name, {
+        tool: session.tool,
+        cwd,
+        since,
+        ...(session.session_id ? { session_id: session.session_id } : {}),
+      } as TranscriptPointer)
+      if (!session.session_id) this.bookSessionLate(name, session.tool, cwd, since)
+      this.log(`resumed ${label} (${session.tool}) in herdr-core`)
+      return true
+    }
     if (!(this.layout.tab === "new" && this.colPane)) {
       if (model !== undefined && model !== this.workerModel) {
         this.ledger?.emit("reject", { label, why: `per-unit model ${model} needs the fleet-pane path (CLI transport carries one pin)` })
@@ -919,7 +989,9 @@ export class Rail implements ShepPort {
   }
 
   paneAlive(name: string): boolean {
-    return this.transport.exec("agent", "get", this.scopedName(name)).status === 0
+    const label = this.scopedName(name)
+    if (this.hcHost) return this.hcHost.alive(label)
+    return this.transport.exec("agent", "get", label).status === 0
   }
 
   // completion-detection: the pane's own verdict — delegated to the
@@ -932,9 +1004,10 @@ export class Rail implements ShepPort {
 
   reprompt(name: string, briefPath: string): boolean {
     try {
+      const label = this.scopedName(name)
       const brief = readFileSync(briefPath, "utf8")
-      const r = this.transport.exec("agent", "prompt", this.scopedName(name), brief)
-      if (r.status === 0) this.log(`reprompted ${this.scopedName(name)} (brief re-submitted)`)
+      const r = this.hcHost ? this.hcHost.prompt(label, brief) : this.transport.exec("agent", "prompt", label, brief)
+      if (r.status === 0) this.log(`reprompted ${label} (brief re-submitted)`)
       return r.status === 0
     } catch {
       return false
@@ -943,8 +1016,12 @@ export class Rail implements ShepPort {
 
   retire(name: string): void {
     const label = this.scopedName(name)
-    const r = this.shep("retire", label)
-    if (r.status !== 0) this.shep("prune")
+    if (this.hcHost) {
+      this.hcHost.retire(label)
+    } else {
+      const r = this.shep("retire", label)
+      if (r.status !== 0) this.shep("prune")
+    }
     this.mine.delete(label)
     this.ledger?.kill(label)
     const pane = this.paneOf.get(label)
@@ -958,8 +1035,12 @@ export class Rail implements ShepPort {
 
   retireAll(): void {
     for (const name of [...this.mine]) {
-      const r = this.shep("retire", name)
-      if (r.status !== 0) this.shep("prune")
+      if (this.hcHost) {
+        this.hcHost.retire(name)
+      } else {
+        const r = this.shep("retire", name)
+        if (r.status !== 0) this.shep("prune")
+      }
       this.ledger?.kill(name)
     }
     this.mine.clear()
@@ -1045,11 +1126,24 @@ export class Rail implements ShepPort {
   waitWorker(name: string, timeoutMs: number): Promise<"woke" | "miss"> {
     return new Promise((res) => {
       const started = Date.now()
-      const child = spawn("herdr", [
-        "agent", "wait", this.scopedName(name),
-        "--until", "done", "--until", "blocked",
-        "--timeout", String(timeoutMs),
-      ], { stdio: "ignore" })
+      const label = this.scopedName(name)
+      if (this.kindOf.get(label) === "mock") {
+        res("miss")
+        return
+      }
+      let child
+      try {
+        child = this.hcHost
+          ? spawn("hc", ["wait", hcTerminalName(label), "--timeout", String(Math.max(1, Math.ceil(timeoutMs / 1000)))], { stdio: "ignore" })
+          : spawn("herdr", [
+              "agent", "wait", label,
+              "--until", "done", "--until", "blocked",
+              "--timeout", String(timeoutMs),
+            ], { stdio: "ignore" })
+      } catch {
+        res("miss")
+        return
+      }
       child.on("error", () => res("miss"))
       child.on("close", () => {
         // A wait that returns at once is not an event. Re-arming it spins.
@@ -1080,15 +1174,23 @@ export class Rail implements ShepPort {
   // spends the cap).
   answerPermission(name: string): "allow" | "deny" | "none" | "capped" {
     const label = this.scopedName(name)
-    const state = this.transport.exec("agent", "get", label).stdout
-    if (parseAgentStatus(state) !== "blocked") return "none"
+    const status = this.hcHost
+      ? this.hcHost.status(label)
+      : parseAgentStatus(this.transport.exec("agent", "get", label).stdout)
+    if (status !== "blocked") return "none"
     return this.answerDialog(label)
   }
 
   // The dialog answer itself, keyed by the SCOPED label (cwdOf/briefOf/
   // askedCount are label-keyed). Callers pre-check blocked.
   private answerDialog(label: string): "allow" | "deny" | "capped" {
-    const term = this.transport.exec("agent", "read", label).stdout
+    const readScreen = () =>
+      this.hcHost ? this.hcHost.readScreen(label) : this.transport.exec("agent", "read", label).stdout
+    const sendKey = (key: string) =>
+      this.hcHost ? this.hcHost.sendKeys(label, key) : this.transport.exec("agent", "send-keys", label, key)
+    const sendPrompt = (note: string) =>
+      this.hcHost ? this.hcHost.prompt(label, note) : this.transport.exec("agent", "prompt", label, note)
+    const term = readScreen()
     const at = term.lastIndexOf("Permission required")
     const question = at >= 0 ? term.slice(at, at + 2000) : term.slice(-2000)
     const cwd = this.cwdOf.get(label) ?? this.taskDir
@@ -1117,32 +1219,32 @@ export class Rail implements ShepPort {
       // disk, so the path itself is the grant (j-b6067c: /tmp -> /**).
       const parent = verdict.path.replace(/\/[^/]*$/, "")
       addWorkerRoot(cwd, parent === "" || parent === "/" ? verdict.path : parent)
-      this.transport.exec("agent", "send-keys", label, "enter")
+      sendKey("enter")
       // DELIVERY VERIFICATION for the ALLOW arm (the 2026-10-30
       // receipt: the rail granted the path, sent enter, and the dialog
       // STAYED UP — the worker waited at the prompt forever while the
       // job's own log said "allow". One keystroke closed it). The deny
       // arm has had this since issue #82; the allow arm needs it too:
       // re-read, and if the dialog survived, send again and say so.
-      const allowStillUp = this.transport.exec("agent", "read", label).stdout.lastIndexOf("Permission required") >= 0
+      const allowStillUp = readScreen().lastIndexOf("Permission required") >= 0
       if (allowStillUp) {
-        this.transport.exec("agent", "send-keys", label, "enter")
+        sendKey("enter")
         this.log(`permission ${label}: dialog SURVIVED the allow — re-sent enter (the grant holds either way)`)
       }
     } else {
-      this.transport.exec("agent", "send-keys", label, "esc")
+      sendKey("esc")
       // Delivery verification (issue #82): a verdict the pane cannot
       // consume strands the worker — the deny's "ask again" promise
       // can never be kept and the stall clock eats a productive pane
       // (j-8aceed). Re-check the dialog; if it survived the first esc,
       // re-send and log loudly so the postmortem sees the strand.
-      const stillUp = this.transport.exec("agent", "read", label).stdout.lastIndexOf("Permission required") >= 0
+      const stillUp = readScreen().lastIndexOf("Permission required") >= 0
       if (stillUp) {
-        this.transport.exec("agent", "send-keys", label, "esc")
+        sendKey("esc")
         this.log(`permission ${label}: dialog SURVIVED esc — re-sent esc; pane may need manual attach`)
       }
       const note = `[permission] ${verdict.message}`
-      const rc = this.transport.exec("agent", "prompt", label, note)
+      const rc = sendPrompt(note)
       if (rc.status !== 0) this.pendingNote.set(label, note)
       this.denyCount.set(label, (this.denyCount.get(label) ?? 0) + 1)
     }
@@ -1168,10 +1270,14 @@ export class Rail implements ShepPort {
   flushPendingNotes(): number {
     let flushed = 0
     for (const [held, note] of this.pendingNote) {
-      const st = this.transport.exec("agent", "get", held).stdout
-      const ps = parseAgentStatus(st)
+      const ps = this.hcHost
+        ? this.hcHost.status(held)
+        : parseAgentStatus(this.transport.exec("agent", "get", held).stdout)
       if (ps === "blocked" || ps === "working") continue
-      if (this.transport.exec("agent", "prompt", held, note).status === 0) {
+      const rc = this.hcHost
+        ? this.hcHost.prompt(held, note)
+        : this.transport.exec("agent", "prompt", held, note)
+      if (rc.status === 0) {
         this.pendingNote.delete(held)
         this.log(`injected queued note into ${held}`)
         flushed++
@@ -1203,15 +1309,20 @@ export class Rail implements ShepPort {
     const answered = new Set<string>()
     const capped = new Set<string>()
     for (const label of [...this.mine]) {
-      const st = this.transport.exec("agent", "get", label).stdout
-      const status = parseAgentStatus(st)
-      // A LABEL MISS is an infra fault, not a quiet skip (the
-      // blocked-divide receipt): herdr has no agent under a label the
-      // rail believes it owns — a blocked pane behind that name waits
-      // forever while the sweep reads "not blocked". Say it once.
-      if (status === "unknown" && st.trim() === "" && !this.labelMiss.has(label)) {
-        this.labelMiss.add(label)
-        this.log(`label miss: ${label} — herdr has no agent under that name (the label seat drifted); a blocked pane behind it would wait unanswered`)
+      let status: AgentStatus
+      if (this.hcHost) {
+        status = this.hcHost.status(label)
+      } else {
+        const st = this.transport.exec("agent", "get", label).stdout
+        status = parseAgentStatus(st)
+        // A LABEL MISS is an infra fault, not a quiet skip (the
+        // blocked-divide receipt): herdr has no agent under a label the
+        // rail believes it owns — a blocked pane behind that name waits
+        // forever while the sweep reads "not blocked". Say it once.
+        if (status === "unknown" && st.trim() === "" && !this.labelMiss.has(label)) {
+          this.labelMiss.add(label)
+          this.log(`label miss: ${label} — herdr has no agent under that name (the label seat drifted); a blocked pane behind it would wait unanswered`)
+        }
       }
       if (status !== "blocked") continue
       const verdict = this.answerDialog(label)
@@ -1220,9 +1331,13 @@ export class Rail implements ShepPort {
       if (verdict !== "capped") continue
       capped.add(name)
       if (this.workers.has(label)) continue
-      const pane = this.paneOf.get(label)
-      if (pane) this.transport.exec("pane", "close", pane)
-      this.shep("retire", label)
+      if (this.hcHost) {
+        this.hcHost.retire(label)
+      } else {
+        const pane = this.paneOf.get(label)
+        if (pane) this.transport.exec("pane", "close", pane)
+        this.shep("retire", label)
+      }
       this.mine.delete(label)
       this.log(`untracked pane ${label} hit the deny cap — retired by the sweep`)
     }
@@ -1331,7 +1446,7 @@ export class Rail implements ShepPort {
     // separate existence call answered 'dead' there and broke the
     // resume machinery).
     if (latest?.transcript?.tool === "opencode") {
-      const bornMs = Date.parse(latest.born)
+      const bornMs = Date.parse(latest.transcript.since ?? latest.born)
       if (!Number.isNaN(bornMs) && !opencodeSessionActiveSince(sid, bornMs)) {
         return undefined // dead, or the predecessor's untouched session: not boarding
       }
@@ -1363,7 +1478,7 @@ export class Rail implements ShepPort {
       this.ledger?.job.panes
         .filter((p) => p.label === label)
         .sort((a, b) => a.born.localeCompare(b.born))
-        .map((p) => p.born)
+        .map((p) => p.transcript?.since ?? p.born)
         .pop() ??
       this.spawnedAtOf.get(label) ?? // degraded mode (no ledger): the spawn stamp (gate-r19 momentum-34)
       new Date().toISOString()

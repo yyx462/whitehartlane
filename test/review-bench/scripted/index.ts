@@ -1,6 +1,3 @@
-// scripted/index.ts — the rehearsal's cast: one mind script per seeded/control
-// case, and the old rail's real verdict.json per history case (copied whole,
-// never edited — the rehearsal does not re-run a 30-minute round to score it).
 import c1 from "./c1-clean.ts"
 import c2 from "./c2-twin.ts"
 import c3 from "./c3-discount.ts"
@@ -26,4 +23,6 @@ export const CANNED: Record<string, string> = {
   "h1-ship-gate": "h1-ship-gate.verdict.json",
   "h2-prompted-stamp": "h2-prompted-stamp.verdict.json",
   "h3-review-gate": "h3-review-gate.verdict.json",
+  "l1-prompted-stamp#r1": "l1-prompted-stamp.r1.verdict.json",
+  "l1-prompted-stamp#r2": "h2-prompted-stamp.verdict.json",
 }

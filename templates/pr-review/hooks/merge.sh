@@ -106,6 +106,20 @@ case "$verdict" in
         exit 1
       fi
     fi
+    # THE CARRIED GUARD (the delta law): a round after a reject reads
+    # only the new bytes; the earlier findings ride forward as their
+    # repros (prove.sh runs them first) and a carried one still BLOCKS.
+    # An accept that still names one refuses — a narrow round cannot
+    # declare the PR clean over a finding its own test did not refute.
+    # Unreadable or malformed carried = refuses (never merges blind). A
+    # NON-EMPTY list refuses whatever its entries: an id-less entry
+    # serialises as null, and a join would read [null] as "" — "nothing
+    # carried" — so non-strings are spelled out (null, "").
+    carried_ids="$(node -e 'const v = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const c = v.carried ?? []; process.stdout.write(Array.isArray(c) ? c.map((x) => (typeof x === "string" && x ? x : JSON.stringify(x))).join(",") : "malformed")' "$prog/data/review/verdict.json" 2>/dev/null || echo "unreadable")"
+    if [ -n "$carried_ids" ]; then
+      echo "merge: the verdict says accept but earlier finding(s) still block — carried: ${carried_ids}; a delta round cannot declare the PR clean over a finding its own repro did not refute; fix them or overrule" >&2
+      exit 1
+    fi
     # THE UNANSWERED-P0 CHECK (momentum-3002, 2026-11-02; window +
     # pathspec corrected r23): the chain proves READS; this proves
     # ANSWERS. Three laws: (1) a P0's era is its FLAGGING round's head
@@ -356,6 +370,14 @@ EOF
       if [ -n "$stop_banner" ]; then
         echo "$stop_banner" >&2
       fi
+    fi
+    # THE ROUND CAP's banner (the owner's ruling: two rounds are the hard
+    # boundary): the door armed it when this was the last allowed round —
+    # the NEXT levy is refused at whl review (--force does not lift the
+    # cap; the owner's --extra-round buys one more). Older programs carry
+    # no banner: silence.
+    if [ -n "${STOP_CAP_BANNER:-}" ]; then
+      echo "$STOP_CAP_BANNER" >&2
     fi
     # THE REFLECTION ASK (the owner's ruling, 2026-11-02): a loop that
     # keeps rejecting has a MECHANISM problem more often than a code
