@@ -1,0 +1,7 @@
+name = "pr-review"
+description = "Smart, cheap pre-merge PR review with proof gates (configurable model, effort, max_rounds)"
+agent = "opencode"
+skills = ["@yyx-ship"]
+mode = "readonly"
+effort = "medium"
+max_rounds = 2
