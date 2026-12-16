@@ -596,7 +596,10 @@ optional:
     (with --from/--unattended) levies it: intake gate → 4 lenses
     (principles / tests / momentum, temperature-spread — questions retired 2026-11-05) →
     prove gate (a finding blocks ONLY with a repro failing 2× on HEAD
-    and clean on base) → responsibility divide → cold merge gate
+    and clean on base; after a reject the round reads only the new
+    bytes — each earlier blocked finding rides forward as its own
+    repro, re-run on HEAD first, and still blocks until it passes) →
+    responsibility divide → cold merge gate
     (accept merges — base drift refuses; reject divides feedback per
     responsible worker; verdict at data/review/verdict.json).
 
@@ -624,7 +627,9 @@ optional:
   hard rules
     - --model is REQUIRED as provider/model when the template's
       temperature pins have nothing to ride (bare ids are refused)
-    - docs-only diffs skip at the door (receipt printed, exit 0)
+    - docs-only diffs skip at the door (receipt printed, exit 0) —
+      unless the round carries earlier findings: their repros still
+      owe this head a verdict
     - a dead/stalled unit is NOT a dead review: re-levy the SAME
       program dir (whl run <dir> --unattended) — the settled fold
       spares done units; never materialize a fresh program to retry.
@@ -1090,6 +1095,7 @@ optional:
     if (ready.ok && !ready.skipped && ready.model) {
       console.log(`model: ${ready.model}${ready.modelDefaulted ? " (defaulted: rung 1 of the [fallback] ladder — the cheapest seat; --model overrides)" : ""}`)
     }
+    if (ready.ok && !ready.skipped && ready.spanNote) console.log(`review: ${ready.spanNote}`)
     console.log(`verdict: will land at ${join(ready.dir, "data", "review", "verdict.json")} (the staged run dir carries it)`)
     console.log(`log: ${runReady.log}`)
     console.log(`trace: ${runReady.trace}`)

@@ -54,9 +54,14 @@ re-bought every round.
 - **Delta rounds** — after r1, review `prior-reviewed-head..head`
   (the fix commits), not the whole base..head again. The full-diff
   habit is the single biggest multiplier: 8 × ~590k ≈ 4.7M input
-  where ~590k + 7×~200k ≈ 2.0M would do (−57%). The lens brief gains
-  a "prior verdict + fixed-in <sha>" pack so twins are VERIFIED, not
-  re-discovered.
+  where ~590k + 7×~200k ≈ 2.0M would do (−57%). SHIPPED for the
+  reject case (2026-12, lever-delta): until then a reject reset the
+  span to the whole unresolved era — 22 of 22 rounds that carried
+  `judgedFrom` were full-span. The pack the lens brief reads is
+  `data/review/prior/open.json`: the earlier blocked findings, each
+  re-run on HEAD as its own repro before anything new is judged, so
+  twins are VERIFIED, not re-discovered. The −57% was an estimate and
+  still is — not yet measured on real agents.
 - **Handoff artifacts on the program dir** — materialize
   `data/review/handoff.md` (prior verdict.json + advisory.md + fix
   shas) when a prior review job exists; lens briefs quote it. Kills

@@ -43,6 +43,20 @@ prove (gate)     THE DECISION MODEL — a P0/P1 blocks only with a repro
                    fails both, diff touches the file → incomplete-fix  BLOCK
                    fails both, diff never touches it → pre-existing    advisory
                    load-error → bogus · one-of-two → flaky · passes → refuted
+                  A round after a REJECT reads only the new bytes since
+                  the rejecting head: every earlier blocked finding rides
+                  forward as its own repro (data/review/prior/) and runs
+                  on HEAD first — outside the prove cap, inside a 120s
+                  carry budget —
+                    passes → resolved · assertion fails → carried        BLOCK
+                    cannot load or was killed → carry-unverified         BLOCK
+                  and merge refuses an accept that still names one. When
+                  the earlier repros are gone the round re-reads
+                  everything and the receipt says why. A fresh finding
+                  that lands on a carried finding's id takes the next
+                  free one (its row keeps the lens's as `lens_id`) —
+                  one id, one finding, for the fix list and the
+                  overrule file.
 divide (gate)   DETERMINISTIC broadcast (2026-11-05, the owner's ruling:
                 the divider LLM is retired): a script sends EVERY blocked
                 finding to EVERY source agent the authoring trace names
