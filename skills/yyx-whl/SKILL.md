@@ -26,14 +26,17 @@ spur should do.
 ## Commands (the door: `whl` = WhiteHartLane)
 
 ```
-whl run <folder> --from <tool>:<session-id>   # levy; prints job:, log:, trace: — then STOP
-                                              # (--from is REQUIRED — a Job nobody hears
-                                              #  finishing is an information gap; the only
-                                              #  spell without it is --unattended, chosen)
+whl spawn --agent <kind> --task <prompt|@file> [--cwd <dir>] [--model <p/m>] [--root <dir>...] [--show <mode>] (--from <tool>:<sid> | --wait)
+                                              # single-worker bounded task on any supported agent
+                                              # (opencode, pi, claude, codex, gemini, agy, cursor, grok, mock)
+whl run <folder> (--from <tool>:<sid> | --wait)
+                                              # levy a multi-unit/staged program; prints job:, log:, trace:
+                                              # (every levy requires --from, --wait, or explicit --unattended)
 whl jobs                                       # every Job on the OS disk, one line each
 whl events [sid]                               # the trace, oldest first
+whl audit                                      # live panes on the node, through the driver
 whl pause <jid> [--wait 2m]                    # graceful park (drains to a boundary)
-whl abort <jid>                                # kill now; booked pointers survive
+whl abort <jid>                                # kill now; driver confirms each pane gone; pointers survive
 whl continue <jid>                             # rebirth a parked run from its sessions
 whl fork <jid>                                 # deliver a booked wake into a reborn levy pane
 ```
@@ -43,11 +46,27 @@ Runs; the events trace pane shows every booked fact.
 
 ## Gates (ordered — a gate can end the run)
 
-1. **Is it spur work?** Bounded task, definable done, worth ≥2 worker
-   panes (fan-out: independent units; coworker: members that depend on
-   each other). Interactive or one-answer work → do it yourself, STOP.
-2. **Scaffold the program folder** (in the project, committed):
-   `workflow.toml`, minimal template:
+1. **Is it spur work?** Bounded task, definable done, where the caller
+   walks away. One delegated worker pane → `whl spawn` (no `workflow.toml`
+   needed; materializes under `<os-home>/spawns/`). Multiple panes
+   (fan-out: independent units; coworker: members that depend on each
+   other) → `whl run <folder>`. Interactive or one-answer work → do it
+   yourself, STOP.
+2. **Write the brief (and scaffold `workflow.toml` for multi-unit spurs).**
+   - **Skills in spawned briefs:** If the task needs domain, craft, or
+     report skills, open the brief with the **concrete, model-invocable
+     leaf skills** (e.g. `@emil-design-eng @show-me`), verified against
+     what the target agent harness can load. Router skills marked
+     `disable-model-invocation: true` (e.g. `@ask-emil`) cannot be called
+     by a worker — resolve to the leaf skill before spawning.
+   - **External roots (`--root`):** Pass repeatable `--root <dir>` on
+     `whl spawn` (or list in `roots.txt` for `whl run`) for every
+     directory outside `--cwd` that the brief asks the worker to read or
+     write (least privilege). Unexpected asks outside declared roots are
+     judged on the rail by JEV (`permission-needed`), never left for a
+     human click.
+   - **Multi-unit `workflow.toml`** (in the project, committed), minimal
+     template:
 
    ```toml
    [workflow]
@@ -123,10 +142,21 @@ Runs; the events trace pane shows every booked fact.
    remember (receipt: the whl-interview session behind
    `docs/zen/2026-10-25-zen-7.md` — four healthy levies, two full
    interviews, not one artifact the commissioner could read).
-3. **Levy**: `whl run <folder> --from opencode:<your session id>` — never omit `--from`: the door refuses (a Job must wake somebody; `--unattended` is the explicit humanless exception, not the default).
-   Your session id is in your own context (env/session metadata); if you
-   genuinely cannot determine it, omit `--from` — the spur runs
-   unattended and nobody gets the wake. Say so to the user.
+3. **Levy** — pick ONE explicit wake consumer (the door refuses without
+   one):
+   - `--from <tool>:<your session id>` — async levy wake back to your
+     session (`whl spawn ... --from opencode:<sid>` or `whl run <folder>
+     --from opencode:<sid>`). Prints `job:`/`log:`/`trace:` and returns
+     immediately → STOP.
+   - `--wait` — foreground wait on the durable `wake.json` receipt. Run
+     inside your harness's tracked background shell so its exit wakes
+     you; works from any harness even when you have no session id.
+   - `--unattended` — explicit fire-and-forget opt-in (nobody gets a
+     wake). Only when chosen; say so to the user.
+   Note on models: `whl spawn` defaults `opencode`/`pi` to
+   `zhipuai-coding-plan/glm-5.3-flash` and leaves `claude`/`codex`/`agy`/
+   `grok` on their native defaults. Verify a requested `--model` against
+   the target harness catalog before spawning (never silently swap).
 4. **Hand back**: report `job:` / `trace:` lines and ONE sentence —
    "levied, I'll be woken when it ends; check the window meanwhile."
    STOP. Do not poll `whl jobs` in a loop, do not sleep-and-check, do
