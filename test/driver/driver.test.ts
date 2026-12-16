@@ -16,7 +16,7 @@ const { attachPane, createJob, killPane, loadJob, openSession, readEvents } = aw
 const { enqueueNodeWork, pendingNodeWork, readNodeWorkResult } = await import("../../src/adapters/node-work.ts")
 const { claimDriver, driverLeasePath, releaseDriver } = await import("../../src/adapters/driver-lease.ts")
 const { createDriver } = await import("../../src/driver/driver.ts")
-const { DEFAULT_NODE } = await import("../../src/driver/node-config.ts")
+const { DEFAULT_NODE, HC_NODE } = await import("../../src/driver/node-config.ts")
 
 test.after(() => rmSync(HOME, { recursive: true, force: true }))
 
@@ -288,4 +288,45 @@ test("the tick stops the driver when its home is gone, or when another driver ho
   }
   writeFileSync(driverLeasePath(), JSON.stringify({ pid: process.pid, started: new Date().toISOString(), renewed: new Date().toISOString() }))
   assert.deepEqual(driver.tick(), { handled: 0, stopped: "another driver holds this home" })
+})
+
+test("HC_NODE observes live (including blocked) hc terminals via ls --json, closes via hc kill, and confirms gone", () => {
+  const job = jobWith([{ label: "w-task-mxpi3qmj", pane: "w-task-mxpi3qmj" }], dead())
+  const work = ask(job)
+  const terminals = [
+    { address: "t3r", name: "w-task-mxpi3qmj", agent: "opencode", state: "live", status: "blocked" },
+    { address: "t3s", name: "w-task-mxpic98e", agent: "opencode", state: "live", status: "working" },
+  ]
+  const calls: string[][] = []
+  const run: NodeRunner = (bin, args) => {
+    calls.push([bin, ...args])
+    if (args[0] === "ls" && args[1] === "--json") {
+      return { status: 0, stdout: JSON.stringify({ terminals }) }
+    }
+    if (args[0] === "kill") {
+      const idx = terminals.findIndex((t) => t.address === args[1])
+      if (idx >= 0) terminals.splice(idx, 1)
+      return { status: 0, stdout: "" }
+    }
+    return { status: 1, stdout: "" }
+  }
+  releaseDriver(process.pid)
+  releaseDriver(PID)
+  assert.equal(claimDriver(PID), true)
+  const driver = createDriver({ pid: PID, run, node: { ...HC_NODE, source: "test-hc" }, log: () => {} })
+  assert.deepEqual(driver.tick(), { handled: 1 })
+
+  const result = readNodeWorkResult(work.id)!
+  assert.deepEqual(result.panes, [
+    { label: "w-task-mxpi3qmj", pane: "t3r", state: "gone", why: "the node no longer lists it", closed: true },
+  ])
+  assert.equal(result.booking, `booked 1 death(s) and 0 back alive on ${job.id}`)
+  // single ls --json per observe + kill t3r + single ls --json to confirm gone
+  assert.deepEqual(calls, [
+    ["hc", "ls", "--json"],
+    ["hc", "kill", "t3r"],
+    ["hc", "ls", "--json"],
+  ])
+  assert.equal(terminals.length, 1)
+  assert.equal(terminals[0]!.address, "t3s", "sibling terminal is untouched")
 })

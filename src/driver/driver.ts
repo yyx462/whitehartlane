@@ -64,26 +64,51 @@ export type TickReport = { handled: number; stopped?: string }
 // shape is "not answered" (null), never an empty list — an empty list
 // would read as "nothing is alive".
 function agentsOf(out: string): { name: string; pane: string }[] | null {
-  const raw = jsonAt(out, (d) => (d as { result?: { agents?: unknown } })?.result?.agents ?? null)
-  if (!Array.isArray(raw)) return null
-  return raw.flatMap((a) => {
-    const { name, pane_id } = (a ?? {}) as { name?: unknown; pane_id?: unknown }
-    return typeof name === "string" && typeof pane_id === "string" && pane_id ? [{ name, pane: pane_id }] : []
-  })
+  const herdr = jsonAt(out, (d) => (d as { result?: { agents?: unknown } })?.result?.agents ?? null)
+  if (Array.isArray(herdr)) {
+    return herdr.flatMap((a) => {
+      const { name, pane_id } = (a ?? {}) as { name?: unknown; pane_id?: unknown }
+      return typeof name === "string" && typeof pane_id === "string" && pane_id ? [{ name, pane: pane_id }] : []
+    })
+  }
+  const hc = jsonAt(out, (d) => (d as { terminals?: unknown })?.terminals ?? null)
+  if (Array.isArray(hc)) {
+    return hc.flatMap((t) => {
+      const { name, address, state } = (t ?? {}) as { name?: unknown; address?: unknown; state?: unknown }
+      if (state !== undefined && state !== "live") return []
+      return typeof name === "string" && name && typeof address === "string" && address
+        ? [{ name, pane: address }]
+        : []
+    })
+  }
+  return null
 }
 
 function panesOf(out: string): string[] | null {
-  const raw = jsonAt(out, (d) => (d as { result?: { panes?: unknown } })?.result?.panes ?? null)
-  if (!Array.isArray(raw)) return null
-  return raw.flatMap((p) => {
-    const id = (p as { pane_id?: unknown } | null)?.pane_id
-    return typeof id === "string" && id ? [id] : []
-  })
+  const herdr = jsonAt(out, (d) => (d as { result?: { panes?: unknown } })?.result?.panes ?? null)
+  if (Array.isArray(herdr)) {
+    return herdr.flatMap((p) => {
+      const id = (p as { pane_id?: unknown } | null)?.pane_id
+      return typeof id === "string" && id ? [id] : []
+    })
+  }
+  const hc = jsonAt(out, (d) => (d as { terminals?: unknown })?.terminals ?? null)
+  if (Array.isArray(hc)) {
+    return hc.flatMap((t) => {
+      const { address, state } = (t ?? {}) as { address?: unknown; state?: unknown }
+      if (state !== undefined && state !== "live") return []
+      return typeof address === "string" && address ? [address] : []
+    })
+  }
+  return null
 }
 
 function observe(run: NodeRunner, node: NodeRegistration): NodeView {
-  const agents = run(node.bin, nodeArgv(node, "agent_list"))
-  const panes = run(node.bin, nodeArgv(node, "pane_list"))
+  const agentArgv = nodeArgv(node, "agent_list")
+  const paneArgv = nodeArgv(node, "pane_list")
+  const agents = run(node.bin, agentArgv)
+  const sameCall = agentArgv.length === paneArgv.length && agentArgv.every((w, i) => w === paneArgv[i])
+  const panes = sameCall ? agents : run(node.bin, paneArgv)
   return {
     agents: agents.status === 0 ? agentsOf(agents.stdout) : null,
     panes: panes.status === 0 ? panesOf(panes.stdout) : null,

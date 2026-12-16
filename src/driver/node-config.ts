@@ -41,6 +41,18 @@ export const DEFAULT_NODE: Omit<NodeRegistration, "source"> = {
   },
 }
 
+// herdr-core (hc) node: used automatically when running inside Herdr.app
+// (HC_TERMINAL_ID set) or AGENTIC_OS_RUNTIME=hc, unless nodes.toml overrides it.
+export const HC_NODE: Omit<NodeRegistration, "source"> = {
+  bin: "hc",
+  prefix: [],
+  ops: {
+    agent_list: ["ls", "--json"],
+    pane_list: ["ls", "--json"],
+    pane_close: ["kill", "{pane}"],
+  },
+}
+
 export function nodeConfigPath(): string {
   return process.env.AGENTIC_OS_NODES ?? join(homeRoot(), "nodes.toml")
 }
@@ -48,8 +60,14 @@ export function nodeConfigPath(): string {
 const isWords = (v: unknown): v is string[] =>
   Array.isArray(v) && v.length > 0 && v.every((w) => typeof w === "string" && w.length > 0)
 
-export function loadNode(path: string = nodeConfigPath()): NodeRegistration {
-  if (!existsSync(path)) return { ...DEFAULT_NODE, ops: { ...DEFAULT_NODE.ops }, source: "built-in default" }
+export function loadNode(path: string = nodeConfigPath(), env: NodeJS.ProcessEnv = process.env): NodeRegistration {
+  if (!existsSync(path)) {
+    const useHc =
+      env.AGENTIC_OS_RUNTIME === "hc" ||
+      (Boolean(env.HC_TERMINAL_ID) && env.AGENTIC_OS_RUNTIME !== "herdr")
+    if (useHc) return { ...HC_NODE, ops: { ...HC_NODE.ops }, source: "built-in hc default" }
+    return { ...DEFAULT_NODE, ops: { ...DEFAULT_NODE.ops }, source: "built-in default" }
+  }
   const fail = (why: string): never => {
     throw new Error(`node registration ${path}: ${why}`)
   }
