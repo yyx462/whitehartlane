@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { buildHcAgentArgv, HcHost, hcTerminalName, parseHcStatus, parseHcTerminalId } from "../src/adapters/hc-host.ts"
+import { Rail } from "../src/adapters/rail.ts"
 import { DEFAULT_SPAWN_MODEL, parseSpawnArgs } from "../src/doors/spawn.ts"
 
 function tmpDir(prefix: string): string {
@@ -192,6 +193,93 @@ test("HcHost accepts folder-trust dialog with enter and cleans up leaked termina
     assert.equal(host2.inhabit("w-fail", "w-fail", { kind: "agy", briefPath: brief, cwd: dir, hold: false }), false)
     assert.ok(calls2.some((c) => c[0] === "kill" && c[1] === "t7b"))
     assert.ok(calls2.some((c) => c[0] === "rm" && c[1] === "t7b"))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("Rail tickPrivilege answers hc permission dialogs via JEV judge (allow + deny + queued note flush)", () => {
+  const dir = tmpDir("whl-hc-perm-")
+  try {
+    const unitDir = join(dir, "units", "task")
+    mkdirSync(unitDir, { recursive: true })
+    const brief = join(dir, "brief.md")
+    writeFileSync(brief, "Check theme colors in ~/.config/herdr-app/themes")
+
+    let blocked = true
+    let screen = "Permission required\nAccess external directory /Users/tester/.config/herdr-app/themes\nAllow once"
+    let sendShouldFail = false
+    const hcCalls: string[][] = []
+    const host = new HcHost({
+      show: "sidebar",
+      hcRun: (args) => {
+        hcCalls.push(args)
+        if (args[0] === "run") return { status: 0, stdout: '{"address":"t3r","state":"live"}' }
+        if (args[0] === "get") {
+          return {
+            status: 0,
+            stdout: blocked
+              ? '{"state":"live","status":{"app":"opencode","kind":"permission","msg":"permission","state":"blocked"}}'
+              : '{"state":"live","status":null}',
+          }
+        }
+        if (args[0] === "read") return { status: 0, stdout: screen }
+        if (args[0] === "keys") {
+          blocked = false
+          screen = "working..."
+          return { status: 0, stdout: "" }
+        }
+        if (args[0] === "send") {
+          return { status: sendShouldFail ? 1 : 0, stdout: "" }
+        }
+        return { status: 0, stdout: "" }
+      },
+      appRun: () => ({ status: 0, stdout: "" }),
+    })
+
+    const judgeCalls: { path: string; context?: string }[] = []
+    const logs: string[] = []
+    const rail = new Rail({
+      argvDir: dir,
+      home: "/Users/tester",
+      host,
+      ledger: null,
+      log: (m) => logs.push(m),
+      judge: (input) => {
+        judgeCalls.push({ path: input.path, context: input.context })
+        return input.path.includes("herdr-app/themes") ? 0.95 : 0.05
+      },
+    })
+
+    // 1. Allow path: JEV returns 0.95 -> grants root in opencode.json + presses enter via hc keys
+    assert.equal(rail.spawnWorker("w-task", "opencode", brief, unitDir), true)
+    assert.equal(host.terminalIdOf(rail.scopedName("w-task")), "t3r")
+
+    const sweep1 = rail.tickPrivilege()
+    assert.ok(sweep1.answered.has("w-task"), "tickPrivilege must answer blocked hc worker")
+    assert.equal(sweep1.capped.size, 0)
+    assert.equal(judgeCalls.length, 1)
+    assert.equal(judgeCalls[0]!.path, "/Users/tester/.config/herdr-app/themes")
+    assert.ok(hcCalls.some((c) => c[0] === "keys" && c[1] === "t3r" && c[2] === "enter"))
+    const cfg = JSON.parse(readFileSync(join(unitDir, "opencode.json"), "utf8")) as {
+      permission?: { external_directory?: Record<string, string> }
+    }
+    assert.equal(cfg.permission?.external_directory?.["/Users/tester/.config/herdr-app/**"], "allow")
+
+    // 2. Deny path: JEV returns 0.05 -> presses esc + queues note when hc send fails -> flushes when idle
+    blocked = true
+    screen = "Permission required\nAccess external directory /Users/tester/unrelated/notes.txt"
+    sendShouldFail = true
+    const sweep2 = rail.tickPrivilege()
+    assert.ok(sweep2.answered.has("w-task"))
+    assert.ok(hcCalls.some((c) => c[0] === "keys" && c[1] === "t3r" && c[2] === "esc"))
+    assert.equal(rail.hasPendingNote("w-task"), true)
+
+    sendShouldFail = false
+    const flushed = rail.flushPendingNotes()
+    assert.equal(flushed, 1)
+    assert.equal(rail.hasPendingNote("w-task"), false)
+    assert.ok(hcCalls.some((c) => c[0] === "send" && c[1] === "t3r" && c[2]?.startsWith("[permission]")))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

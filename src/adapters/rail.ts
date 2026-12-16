@@ -265,7 +265,10 @@ export class Rail implements ShepPort {
       (process.env.AGENTIC_OS_RUNTIME === "hc" ||
         (Boolean(process.env.HC_TERMINAL_ID) && process.env.AGENTIC_OS_RUNTIME !== "herdr"))
     this.transport = opts.transport ?? new HerdrTransport(this.herdrRun, this.log)
-    if (useHc) {
+    if (opts.host instanceof HcHost) {
+      this.hcHost = opts.host
+      this.host = opts.host
+    } else if (useHc) {
       this.hcHost = new HcHost({ log: this.log })
       this.host = this.hcHost
     } else {
@@ -834,10 +837,13 @@ export class Rail implements ShepPort {
         this.log(`spawn failed for ${label} (${kind}) in herdr-core`)
         return false
       }
+      const tid = this.hcHost.terminalIdOf(label) ?? label
       this.rememberLabel(name, label)
       this.mine.add(label)
       this.workers.add(label)
-      this.ledger?.attach(label, label, name, { tool: kind, cwd, since } as TranscriptPointer)
+      this.paneOf.set(label, tid)
+      this.ledger?.attach(label, tid, name, { tool: kind, cwd, since } as TranscriptPointer)
+      this.bookSessionLate(name, kind, cwd, since)
       this.log(`spawned ${label} (${kind}) in herdr-core`)
       return true
     }
@@ -921,15 +927,18 @@ export class Rail implements ShepPort {
         this.log(`resume failed for ${label} (${session.tool}) in herdr-core`)
         return false
       }
+      const tid = this.hcHost.terminalIdOf(label) ?? label
       this.rememberLabel(name, label)
       this.mine.add(label)
       this.workers.add(label)
-      this.ledger?.attach(label, label, name, {
+      this.paneOf.set(label, tid)
+      this.ledger?.attach(label, tid, name, {
         tool: session.tool,
         cwd,
         since,
         ...(session.session_id ? { session_id: session.session_id } : {}),
       } as TranscriptPointer)
+      if (!session.session_id) this.bookSessionLate(name, session.tool, cwd, since)
       this.log(`resumed ${label} (${session.tool}) in herdr-core`)
       return true
     }
@@ -1164,17 +1173,24 @@ export class Rail implements ShepPort {
   // deny pattern — wandering asks, or a hard-deny re-ask loop —
   // spends the cap).
   answerPermission(name: string): "allow" | "deny" | "none" | "capped" {
-    if (this.hcHost) return "none"
     const label = this.scopedName(name)
-    const state = this.transport.exec("agent", "get", label).stdout
-    if (parseAgentStatus(state) !== "blocked") return "none"
+    const status = this.hcHost
+      ? this.hcHost.status(label)
+      : parseAgentStatus(this.transport.exec("agent", "get", label).stdout)
+    if (status !== "blocked") return "none"
     return this.answerDialog(label)
   }
 
   // The dialog answer itself, keyed by the SCOPED label (cwdOf/briefOf/
   // askedCount are label-keyed). Callers pre-check blocked.
   private answerDialog(label: string): "allow" | "deny" | "capped" {
-    const term = this.transport.exec("agent", "read", label).stdout
+    const readScreen = () =>
+      this.hcHost ? this.hcHost.readScreen(label) : this.transport.exec("agent", "read", label).stdout
+    const sendKey = (key: string) =>
+      this.hcHost ? this.hcHost.sendKeys(label, key) : this.transport.exec("agent", "send-keys", label, key)
+    const sendPrompt = (note: string) =>
+      this.hcHost ? this.hcHost.prompt(label, note) : this.transport.exec("agent", "prompt", label, note)
+    const term = readScreen()
     const at = term.lastIndexOf("Permission required")
     const question = at >= 0 ? term.slice(at, at + 2000) : term.slice(-2000)
     const cwd = this.cwdOf.get(label) ?? this.taskDir
@@ -1203,32 +1219,32 @@ export class Rail implements ShepPort {
       // disk, so the path itself is the grant (j-b6067c: /tmp -> /**).
       const parent = verdict.path.replace(/\/[^/]*$/, "")
       addWorkerRoot(cwd, parent === "" || parent === "/" ? verdict.path : parent)
-      this.transport.exec("agent", "send-keys", label, "enter")
+      sendKey("enter")
       // DELIVERY VERIFICATION for the ALLOW arm (the 2026-10-30
       // receipt: the rail granted the path, sent enter, and the dialog
       // STAYED UP — the worker waited at the prompt forever while the
       // job's own log said "allow". One keystroke closed it). The deny
       // arm has had this since issue #82; the allow arm needs it too:
       // re-read, and if the dialog survived, send again and say so.
-      const allowStillUp = this.transport.exec("agent", "read", label).stdout.lastIndexOf("Permission required") >= 0
+      const allowStillUp = readScreen().lastIndexOf("Permission required") >= 0
       if (allowStillUp) {
-        this.transport.exec("agent", "send-keys", label, "enter")
+        sendKey("enter")
         this.log(`permission ${label}: dialog SURVIVED the allow — re-sent enter (the grant holds either way)`)
       }
     } else {
-      this.transport.exec("agent", "send-keys", label, "esc")
+      sendKey("esc")
       // Delivery verification (issue #82): a verdict the pane cannot
       // consume strands the worker — the deny's "ask again" promise
       // can never be kept and the stall clock eats a productive pane
       // (j-8aceed). Re-check the dialog; if it survived the first esc,
       // re-send and log loudly so the postmortem sees the strand.
-      const stillUp = this.transport.exec("agent", "read", label).stdout.lastIndexOf("Permission required") >= 0
+      const stillUp = readScreen().lastIndexOf("Permission required") >= 0
       if (stillUp) {
-        this.transport.exec("agent", "send-keys", label, "esc")
+        sendKey("esc")
         this.log(`permission ${label}: dialog SURVIVED esc — re-sent esc; pane may need manual attach`)
       }
       const note = `[permission] ${verdict.message}`
-      const rc = this.transport.exec("agent", "prompt", label, note)
+      const rc = sendPrompt(note)
       if (rc.status !== 0) this.pendingNote.set(label, note)
       this.denyCount.set(label, (this.denyCount.get(label) ?? 0) + 1)
     }
@@ -1254,10 +1270,14 @@ export class Rail implements ShepPort {
   flushPendingNotes(): number {
     let flushed = 0
     for (const [held, note] of this.pendingNote) {
-      const st = this.transport.exec("agent", "get", held).stdout
-      const ps = parseAgentStatus(st)
+      const ps = this.hcHost
+        ? this.hcHost.status(held)
+        : parseAgentStatus(this.transport.exec("agent", "get", held).stdout)
       if (ps === "blocked" || ps === "working") continue
-      if (this.transport.exec("agent", "prompt", held, note).status === 0) {
+      const rc = this.hcHost
+        ? this.hcHost.prompt(held, note)
+        : this.transport.exec("agent", "prompt", held, note)
+      if (rc.status === 0) {
         this.pendingNote.delete(held)
         this.log(`injected queued note into ${held}`)
         flushed++
@@ -1288,17 +1308,21 @@ export class Rail implements ShepPort {
   tickPrivilege(): { answered: Set<string>; capped: Set<string> } {
     const answered = new Set<string>()
     const capped = new Set<string>()
-    if (this.hcHost) return { answered, capped }
     for (const label of [...this.mine]) {
-      const st = this.transport.exec("agent", "get", label).stdout
-      const status = parseAgentStatus(st)
-      // A LABEL MISS is an infra fault, not a quiet skip (the
-      // blocked-divide receipt): herdr has no agent under a label the
-      // rail believes it owns — a blocked pane behind that name waits
-      // forever while the sweep reads "not blocked". Say it once.
-      if (status === "unknown" && st.trim() === "" && !this.labelMiss.has(label)) {
-        this.labelMiss.add(label)
-        this.log(`label miss: ${label} — herdr has no agent under that name (the label seat drifted); a blocked pane behind it would wait unanswered`)
+      let status: AgentStatus
+      if (this.hcHost) {
+        status = this.hcHost.status(label)
+      } else {
+        const st = this.transport.exec("agent", "get", label).stdout
+        status = parseAgentStatus(st)
+        // A LABEL MISS is an infra fault, not a quiet skip (the
+        // blocked-divide receipt): herdr has no agent under a label the
+        // rail believes it owns — a blocked pane behind that name waits
+        // forever while the sweep reads "not blocked". Say it once.
+        if (status === "unknown" && st.trim() === "" && !this.labelMiss.has(label)) {
+          this.labelMiss.add(label)
+          this.log(`label miss: ${label} — herdr has no agent under that name (the label seat drifted); a blocked pane behind it would wait unanswered`)
+        }
       }
       if (status !== "blocked") continue
       const verdict = this.answerDialog(label)
@@ -1307,9 +1331,13 @@ export class Rail implements ShepPort {
       if (verdict !== "capped") continue
       capped.add(name)
       if (this.workers.has(label)) continue
-      const pane = this.paneOf.get(label)
-      if (pane) this.transport.exec("pane", "close", pane)
-      this.shep("retire", label)
+      if (this.hcHost) {
+        this.hcHost.retire(label)
+      } else {
+        const pane = this.paneOf.get(label)
+        if (pane) this.transport.exec("pane", "close", pane)
+        this.shep("retire", label)
+      }
       this.mine.delete(label)
       this.log(`untracked pane ${label} hit the deny cap — retired by the sweep`)
     }
@@ -1418,7 +1446,7 @@ export class Rail implements ShepPort {
     // separate existence call answered 'dead' there and broke the
     // resume machinery).
     if (latest?.transcript?.tool === "opencode") {
-      const bornMs = Date.parse(latest.born)
+      const bornMs = Date.parse(latest.transcript.since ?? latest.born)
       if (!Number.isNaN(bornMs) && !opencodeSessionActiveSince(sid, bornMs)) {
         return undefined // dead, or the predecessor's untouched session: not boarding
       }
@@ -1450,7 +1478,7 @@ export class Rail implements ShepPort {
       this.ledger?.job.panes
         .filter((p) => p.label === label)
         .sort((a, b) => a.born.localeCompare(b.born))
-        .map((p) => p.born)
+        .map((p) => p.transcript?.since ?? p.born)
         .pop() ??
       this.spawnedAtOf.get(label) ?? // degraded mode (no ledger): the spawn stamp (gate-r19 momentum-34)
       new Date().toISOString()
