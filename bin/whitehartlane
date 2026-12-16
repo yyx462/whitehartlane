@@ -254,13 +254,25 @@ async function abortOne(job) {
 
 async function main() {
   const cmd = process.argv[2]
-  const jobs = listJobs()
 
-  // renewal-by-presence (ADR 0008): living in a registered levy pane
-  // and using the door IS the heartbeat — touch the registration.
-  if (process.env.HERDR_PANE_ID) {
-    const reg = levyPaneByPane(process.env.HERDR_PANE_ID)
-    if (reg) registerLevyPane({ ...reg, at: new Date().toISOString() })
+  // --skill — print the living agent contract (atomic with the door; works
+  // both in a git checkout and in the esbuild-bundled npm binary, with no
+  // OS-disk access so sandboxed agents can always read it)
+  if (cmd === "--skill") {
+    // @ts-ignore — replaced at bundle time by build.mjs define
+    const embedded = typeof __WHL_SKILL_MD__ === "string" ? __WHL_SKILL_MD__ : null
+    if (embedded !== null) {
+      process.stdout.write(embedded)
+      return
+    }
+    const skillPath = join(dirname(fileURLToPath(import.meta.url)), "..", "skills", "yyx-whl", "SKILL.md")
+    if (!existsSync(skillPath)) {
+      console.error(`skill: living contract not found at ${skillPath}`)
+      process.exitCode = 1
+      return
+    }
+    process.stdout.write(readFileSync(skillPath, "utf8"))
+    return
   }
 
   // help — the stage manual's front door (full manual: docs/STAGES.md)
@@ -336,8 +348,19 @@ stage programs ([[stage]] chains) — full manual in docs/STAGES.md:
   unit.model → stage.model → [workflow] model (fresh per stage)
 
   dry-run: worker_kind = "mock" — no agent born; checks/gates/grades
-  still fire; a whole program rehearses in seconds, zero tokens`)
+  still fire; a whole program rehearses in seconds, zero tokens
+
+Agent? Run: whl --skill`)
     return
+  }
+
+  const jobs = listJobs()
+
+  // renewal-by-presence (ADR 0008): living in a registered levy pane
+  // and using the door IS the heartbeat — touch the registration.
+  if (process.env.HERDR_PANE_ID) {
+    const reg = levyPaneByPane(process.env.HERDR_PANE_ID)
+    if (reg) registerLevyPane({ ...reg, at: new Date().toISOString() })
   }
 
   if (cmd === "spawn") {

@@ -41,7 +41,15 @@ function door(file) {
   return { stdin: { contents, resolveDir: "bin", sourcefile: `${file}.ts`, loader: "ts" } }
 }
 
-await build({ ...common, ...door("whitehartlane"), outfile: "dist/whitehartlane.mjs", banner: { js: "#!/usr/bin/env node" } })
+await build({
+  ...common,
+  ...door("whitehartlane"),
+  outfile: "dist/whitehartlane.mjs",
+  banner: { js: "#!/usr/bin/env node" },
+  define: {
+    __WHL_SKILL_MD__: JSON.stringify(readFileSync("skills/yyx-whl/SKILL.md", "utf8")),
+  },
+})
 await build({ ...common, ...door("orchestrator"), outfile: "dist/orchestrator" })
 await build({ ...common, ...door("driver"), outfile: "dist/driver" })
 
