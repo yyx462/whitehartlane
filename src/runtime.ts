@@ -1,0 +1,247 @@
+import { execFileSync, spawn, type ChildProcess } from "node:child_process"
+import { Readable, Writable } from "node:stream"
+import * as acp from "@agentclientprotocol/sdk"
+import { evaluatePermission, pickAcpOptionId, type PermissionOp } from "./permissions.ts"
+import type { RunMode } from "./store.ts"
+
+export type StartSessionOpts = {
+  agent: string
+  cwd: string
+  model?: string
+  mode: RunMode
+  allowedRoots: string[]
+  brief: string
+  resumeSessionId?: string
+  forkSessionId?: string
+  show?: boolean
+  command?: string[]
+  deadlineMs?: number
+  onEvent?: (kind: string, payload: unknown) => void
+  jevRunner?: (prompt: string) => "allow" | "deny" | null
+  hcRunner?: (args: string[]) => string
+}
+
+export type PromptResult = {
+  text: string
+  stopReason: string
+}
+
+export type SessionMode = "fork" | "load" | "new"
+
+export interface LiveSession {
+  sessionId: string
+  sessionMode: SessionMode
+  agentCapabilities?: Record<string, unknown>
+  prompt(text: string): Promise<PromptResult>
+  stop(): Promise<void>
+}
+
+export interface AgentRuntime {
+  start(opts: StartSessionOpts): Promise<LiveSession>
+}
+
+function defaultAcpCommand(agent: string, custom?: string[]): string[] {
+  if (agent === "custom" && custom?.length) return custom
+  switch (agent) {
+    case "opencode": return ["opencode", "acp"]
+    case "claude": return ["claude-agent-acp"]
+    case "codex": return ["codex-acp"]
+    case "gemini": return ["gemini", "--experimental-acp"]
+    default: throw new Error(`No ACP adapter configured for agent "${agent}"`)
+  }
+}
+
+function toPermissionOp(kind?: string | null): PermissionOp {
+  if (kind === "read" || kind === "search") return "read"
+  if (kind === "edit" || kind === "delete" || kind === "move") return "write"
+  if (kind === "execute") return "exec"
+  return "other"
+}
+
+function extractTargetPath(toolCall: acp.ToolCallUpdate): string | undefined {
+  const locPath = toolCall.locations?.[0]?.path
+  if (typeof locPath === "string" && locPath) return locPath
+  const raw = toolCall.rawInput as Record<string, unknown> | undefined
+  for (const key of ["path", "file", "filePath", "target", "cwd"]) {
+    if (typeof raw?.[key] === "string" && raw[key]) return raw[key] as string
+  }
+  return undefined
+}
+
+async function killChild(child: ChildProcess): Promise<void> {
+  try { child.stdin?.destroy() } catch {}
+  try { child.stdout?.destroy() } catch {}
+  try { child.stderr?.destroy() } catch {}
+  if (child.exitCode !== null || child.killed) return
+  child.kill("SIGTERM")
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      try { child.kill("SIGKILL") } catch {}
+      resolve()
+    }, 1500)
+    child.once("exit", () => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+}
+
+export const acpRuntime: AgentRuntime = {
+  async start(opts: StartSessionOpts): Promise<LiveSession> {
+    const cmd = defaultAcpCommand(opts.agent, opts.command)
+    const child = spawn(cmd[0], cmd.slice(1), {
+      cwd: opts.cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      env: process.env,
+    })
+    let stderrBuf = ""
+    child.stderr?.on("data", (d: Buffer) => { stderrBuf = (stderrBuf + d.toString("utf8")).slice(-2000) })
+
+    let textChunks: string[] = []
+    const client: acp.Client = {
+      async requestPermission(params) {
+        const targetPath = extractTargetPath(params.toolCall)
+        const operation = toPermissionOp(params.toolCall.kind)
+        const verdict = evaluatePermission({
+          targetPath,
+          operation,
+          cwd: opts.cwd,
+          allowedRoots: opts.allowedRoots,
+          mode: opts.mode,
+          brief: opts.brief,
+          jevRunner: opts.jevRunner,
+        })
+        opts.onEvent?.("permission", {
+          title: params.toolCall.title,
+          operation,
+          targetPath: verdict.normalizedPath ?? targetPath,
+          decision: verdict.decision,
+          reason: verdict.reason,
+        })
+        const optionId = pickAcpOptionId(params.options, verdict.decision)
+        return optionId
+          ? { outcome: { outcome: "selected", optionId } }
+          : { outcome: { outcome: "cancelled" } }
+      },
+      async sessionUpdate(params) {
+        const u = params.update
+        if (u.sessionUpdate === "agent_message_chunk" && u.content.type === "text") {
+          textChunks.push(u.content.text)
+        }
+        opts.onEvent?.("session_update", { kind: u.sessionUpdate })
+      },
+    }
+
+    const stream = acp.ndJsonStream(
+      Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>,
+      Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>,
+    )
+    const conn = new acp.ClientSideConnection(() => client, stream)
+
+    try {
+      const init = await conn.initialize({
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: {},
+      })
+      const caps = (init.agentCapabilities ?? {}) as Record<string, unknown>
+      opts.onEvent?.("init", caps)
+
+      let sessionId: string
+      let sessionMode: SessionMode
+      const targetId = opts.forkSessionId ?? opts.resumeSessionId
+      if (opts.forkSessionId && init.agentCapabilities?.sessionCapabilities?.fork) {
+        const forked = await conn.unstable_forkSession({ sessionId: opts.forkSessionId, cwd: opts.cwd, mcpServers: [] })
+        sessionId = forked.sessionId
+        sessionMode = "fork"
+      } else if (targetId && init.agentCapabilities?.loadSession) {
+        await conn.loadSession({ sessionId: targetId, cwd: opts.cwd, mcpServers: [] })
+        sessionId = targetId
+        sessionMode = "load"
+      } else {
+        const created = await conn.newSession({ cwd: opts.cwd, mcpServers: [] })
+        sessionId = created.sessionId
+        sessionMode = "new"
+      }
+      if (opts.model) {
+        await conn.unstable_setSessionModel({ sessionId, modelId: opts.model }).catch(() => {})
+      }
+
+      return {
+        sessionId,
+        sessionMode,
+        agentCapabilities: caps,
+        async prompt(text: string): Promise<PromptResult> {
+          textChunks = []
+          const deadline = opts.deadlineMs ?? 600_000
+          let timer: ReturnType<typeof setTimeout> | undefined
+          try {
+            const res = await Promise.race([
+              conn.prompt({ sessionId, prompt: [{ type: "text", text }] }),
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => {
+                  void conn.cancel({ sessionId }).catch(() => {})
+                  reject(new Error(`ACP prompt timed out after ${deadline}ms`))
+                }, deadline)
+              }),
+            ])
+            return { text: textChunks.join(""), stopReason: res.stopReason }
+          } finally {
+            if (timer) clearTimeout(timer)
+          }
+        },
+        async stop() {
+          await killChild(child)
+        },
+      }
+    } catch (err) {
+      await killChild(child)
+      const detail = stderrBuf.trim() ? ` (${stderrBuf.trim()})` : ""
+      throw new Error(`ACP start failed for ${opts.agent}: ${(err as Error).message}${detail}`)
+    }
+  },
+}
+
+function defaultHcRunner(args: string[]): string {
+  const bin = process.env.HC_BIN || (process.env.HOME ? "/Users/sagebot/.local/bin/hc" : "hc")
+  return execFileSync(bin, args, { encoding: "utf8", timeout: 30_000 })
+}
+
+export const hcRuntime: AgentRuntime = {
+  async start(opts: StartSessionOpts): Promise<LiveSession> {
+    const run = opts.hcRunner ?? defaultHcRunner
+    const argv = [opts.agent]
+    if (opts.model && opts.agent === "pi") {
+      const [provider, id] = opts.model.split("/")
+      if (provider && id) argv.push("--provider", provider, "--model", id)
+    }
+    const raw = run(["run", "--bg", "--json", "--cwd", opts.cwd, "--", ...argv])
+    let tid = ""
+    try {
+      const parsed = JSON.parse(raw) as { id?: string; terminal_id?: string; address?: string }
+      tid = parsed.id ?? parsed.terminal_id ?? parsed.address ?? raw.trim()
+    } catch {
+      tid = raw.trim()
+    }
+    if (!tid) throw new Error("hc run returned empty terminal id")
+
+    return {
+      sessionId: tid,
+      sessionMode: "new",
+      async prompt(text: string): Promise<PromptResult> {
+        run(["send", tid, text])
+        run(["wait", tid, "--idle"])
+        const out = run(["get", tid, "--json"])
+        opts.onEvent?.("hc_turn", { tid })
+        return { text: out.trim(), stopReason: "end_turn" }
+      },
+      async stop() {
+        try { run(["kill", tid]) } catch {}
+      },
+    }
+  },
+}
+
+export function createRuntime(opts: Pick<StartSessionOpts, "agent" | "show">): AgentRuntime {
+  if (opts.show || opts.agent === "pi" || opts.agent === "grok") return hcRuntime
+  return acpRuntime
+}

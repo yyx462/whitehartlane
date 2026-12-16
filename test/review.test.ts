@@ -1,0 +1,96 @@
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join, resolve } from "node:path"
+import test from "node:test"
+import { fileURLToPath } from "node:url"
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
+import { createWhlMcpServer } from "../src/mcp.ts"
+import { runPrReview } from "../src/review.ts"
+import { acpRuntime } from "../src/runtime.ts"
+import { openStore } from "../src/store.ts"
+
+const fakeAgentPath = resolve(dirname(fileURLToPath(import.meta.url)), "fake-acp-agent.mjs")
+
+function git(cwd: string, args: string[]) {
+  execFileSync("git", args, { cwd, stdio: "ignore" })
+}
+
+test("pr-review enforces auto-effort, INV-8 proof gate, delta diff, round cap, and MCP pr_review/spur_run", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-rev-"))
+  const store = openStore(":memory:")
+  const notices: string[] = []
+  try {
+    git(repo, ["init", "-b", "master"])
+    git(repo, ["config", "user.email", "test@example.com"])
+    git(repo, ["config", "user.name", "Test"])
+    writeFileSync(join(repo, "math.js"), "export const add = (a, b) => a + b\n")
+    git(repo, ["add", "."])
+    git(repo, ["commit", "-m", "init"])
+
+    // Empty diff short-circuits with 0 LLM calls
+    const emptyRes = await runPrReview(store, { repo, agent: "custom", command: ["node", fakeAgentPath] })
+    assert.equal(emptyRes.verdict, "accept")
+    assert.equal(emptyRes.changedLines, 0)
+
+    // Feature branch with small bug commit -> auto-effort picks "low"
+    git(repo, ["checkout", "-b", "feat-bug"])
+    writeFileSync(join(repo, "math.js"), "export const add = (a, b) => a - b // [TEST_REVIEW_UNPROVEN]\n")
+    git(repo, ["add", "."])
+    git(repo, ["commit", "-m", "buggy math"])
+
+    // Round 1: unproven P0 is advisory -> accept
+    const rUnproven = await runPrReview(store, { repo, base: "master", agent: "custom", command: ["node", fakeAgentPath] }, { runtimeFactory: () => acpRuntime })
+    assert.equal(rUnproven.effort, "low")
+    assert.equal(rUnproven.verdict, "accept")
+    assert.equal(rUnproven.advisory.length, 1)
+
+    // New commit with proven P1 -> reject
+    writeFileSync(join(repo, "math.js"), "export const add = (a, b) => a - b // [TEST_REVIEW_PROVEN]\n")
+    git(repo, ["add", "."])
+    git(repo, ["commit", "-m", "still buggy"])
+
+    const rProven = await runPrReview(store, {
+      repo, base: "master", agent: "custom", command: ["node", fakeAgentPath], effort: "high", max_rounds: 1,
+    }, { runtimeFactory: () => acpRuntime })
+    assert.equal(rProven.effort, "high")
+    assert.equal(rProven.diffMode, "delta")
+    assert.equal(rProven.verdict, "reject")
+    assert.equal(rProven.blocking.length, 1)
+    assert.equal(rProven.blocking[0].proof_status, "proven")
+
+    // Next round hits max_rounds = 1 cap with 0 LLM calls + Decision Gate notify
+    const rCap = await runPrReview(store, {
+      repo, base: "master", agent: "custom", command: ["node", fakeAgentPath], max_rounds: 1,
+    }, {
+      notify: (title) => { notices.push(title); return true },
+    })
+    assert.equal(rCap.verdict, "round_cap_reached")
+    assert.equal(notices.length, 1)
+
+    // MCP pr_review + spur_run smoke
+    const server = createWhlMcpServer(store, { runtimeFactory: () => acpRuntime })
+    const [ctx, stx] = InMemoryTransport.createLinkedPair()
+    const client = new Client({ name: "rev-client", version: "1.0.0" })
+    await Promise.all([server.connect(stx), client.connect(ctx)])
+    const mcpSpur = JSON.parse((await client.callTool({
+      name: "spur_run",
+      arguments: {
+        repo,
+        spec: {
+          name: "mcp-spur", agent: "custom", command: ["node", fakeAgentPath],
+          fallback_models: [], effort: "low", max_rounds: 1, slots: 1, deadline_s: 10, mode: "readonly", roots: [],
+          stages: [{ id: "g", topology: "gate", run: "echo ok" }],
+        },
+      },
+    })).content[0].text ?? "{}")
+    assert.equal(mcpSpur.ok, true)
+    await client.close()
+    await server.close()
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})

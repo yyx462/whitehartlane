@@ -1,0 +1,4 @@
+name = "research"
+description = "Read-only codebase and architecture research with file:line receipts"
+agent = "opencode"
+mode = "readonly"

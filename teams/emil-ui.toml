@@ -1,0 +1,6 @@
+name = "emil-ui"
+description = "UI polish, animation, and component craft"
+agent = "opencode"
+skills = ["@emil-design-eng", "@animate"]
+roots = ["~/.vista"]
+mode = "worktree"

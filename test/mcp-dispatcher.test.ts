@@ -1,0 +1,113 @@
+import assert from "node:assert/strict"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join, resolve } from "node:path"
+import test from "node:test"
+import { fileURLToPath } from "node:url"
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
+import { createWhlMcpServer } from "../src/mcp.ts"
+import { acpRuntime } from "../src/runtime.ts"
+import { openStore } from "../src/store.ts"
+
+const fakeAgentPath = resolve(dirname(fileURLToPath(import.meta.url)), "fake-acp-agent.mjs")
+
+function parseToolJson(res: { content: Array<{ type: string; text?: string }> }) {
+  return JSON.parse(res.content[0].text ?? "{}")
+}
+
+test("MCP server + dispatcher handles team_expose, team_list, team_ask sync/async, hop cap, and knowledge", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-mcp-"))
+  const store = openStore(":memory:")
+  store.upsertTeam({
+    name: "fake-review",
+    kind: "static",
+    description: "Fake ACP reviewer",
+    agent: "custom",
+    command: ["node", fakeAgentPath],
+    skills: ["@yyx-ship"],
+    roots: [],
+    mode: "readonly",
+    accepts_followup: false,
+  })
+
+  const server = createWhlMcpServer(store, {
+    runtimeFactory: () => acpRuntime,
+    worktreeFactory: (r, runId) => ({ cwd: r, branch: `whl-${runId}` }),
+  })
+  const [clientTx, serverTx] = InMemoryTransport.createLinkedPair()
+  const client = new Client({ name: "test-client", version: "1.0.0" })
+
+  try {
+    await Promise.all([server.connect(serverTx), client.connect(clientTx)])
+
+    const exposed = parseToolJson(await client.callTool({
+      name: "team_expose",
+      arguments: {
+        name: "pro-db",
+        description: "DB specialist",
+        repo,
+        agent: "opencode",
+        session_id: "ses_db",
+        accepts_followup: true,
+      },
+    }))
+    assert.equal(exposed.ok, true)
+
+    const listed = parseToolJson(await client.callTool({ name: "team_list", arguments: {} }))
+    assert.equal(listed.teams.length, 2)
+
+    const asked = parseToolJson(await client.callTool({
+      name: "team_ask",
+      arguments: { to: "fake-review", goal: "Check diff", repo, wait: true },
+    }))
+    assert.equal(asked.ok, true)
+    assert.equal(asked.status, "done")
+    assert.match(asked.resultText, /@yyx-ship/)
+
+    const asyncAsk = parseToolJson(await client.callTool({
+      name: "team_ask",
+      arguments: { to: "fake-review", goal: "Async check", repo, mode: "worktree", wait: false },
+    }))
+    assert.equal(asyncAsk.status, "running")
+
+    let polled: { message: { status: string; result_branch?: string } } | null = null
+    for (let i = 0; i < 40; i++) {
+      polled = parseToolJson(await client.callTool({ name: "team_poll", arguments: { msg_id: asyncAsk.msgId } }))
+      if (polled?.message.status === "done") break
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    assert.equal(polled?.message.status, "done")
+    assert.ok(polled?.message.result_branch?.startsWith("whl-r-"))
+
+    const capped = parseToolJson(await client.callTool({
+      name: "team_ask",
+      arguments: { to: "fake-review", goal: "Loop", repo, hop_count: 4 },
+    }))
+    assert.equal(capped.ok, false)
+    assert.equal(capped.status, "needs_human")
+
+    await client.callTool({
+      name: "knowledge_publish",
+      arguments: { topic: "auth retry", repo, body: "Never mutate auth.ts headers" },
+    })
+    const k = parseToolJson(await client.callTool({
+      name: "knowledge_search",
+      arguments: { query: "auth retry", repo },
+    }))
+    assert.equal(k.results.length, 1)
+
+    const consulted = parseToolJson(await client.callTool({
+      name: "session_consult",
+      arguments: { question: "auth retry", repo, cache_only: true },
+    }))
+    assert.equal(consulted.ok, true)
+    assert.equal(consulted.source, "cache")
+    assert.equal(consulted.cached_hits.length, 1)
+  } finally {
+    await client.close().catch(() => {})
+    await server.close().catch(() => {})
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})

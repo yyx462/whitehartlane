@@ -1,26 +1,6 @@
 #!/usr/bin/env bash
-# whl — the white hart lane door to whitehartlane (see ADR 0006).
-# A thin, honest shim: every verb passes through to the whitehartlane door
-# unchanged. The name exists so every project folder can say
-#   whl run <folder> --from <tool>:<session-id>
-# and mean it — the levy (the calling main agent) commissions a spur,
-# walks away, and receives exactly one wake when the spur ends.
-#
-# Door resolution: the checkout this file lives in, and only if its deps
-# are present (the door imports smol-toml). A bare checkout without
-# node_modules is skipped, not suffered.
-set -euo pipefail
-self="$(readlink -f "${BASH_SOURCE[0]}")"
-here="$(cd "$(dirname "$self")" && pwd)"
-root="$(cd "$here/.." && pwd)"
-door_ok() {
-  [[ -f "$1" && -d "$(dirname "$1")/../node_modules/smol-toml" ]]
-}
-door=""
-if door_ok "$root/bin/whitehartlane"; then door="$root/bin/whitehartlane"; fi
-if [[ -z "$door" ]]; then
-  echo "whl: no whitehartlane door with dependencies found in $root" >&2
-  echo "whl: run npm ci in the whitehartlane checkout first" >&2
-  exit 1
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+if [ -f "$DIR/dist/whl.mjs" ]; then
+  exec node "$DIR/dist/whl.mjs" "$@"
 fi
-exec node --experimental-strip-types "$door" "$@"
+exec node --experimental-strip-types "$DIR/bin/whl.ts" "$@"
