@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+
+echo "== npm test"
+npm test
+
+echo "== npm run build"
+npm run build
+
+echo "== cli & symlink smoke"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+ln -sf "$PWD/bin/whl" "$TMP_DIR/whl"
+VER="$(WHL_HOME="$TMP_DIR/home" WHL_TEAMS_DIR="$PWD/teams" "$TMP_DIR/whl" --version)"
+[ "$VER" = "2.0.0-alpha.1" ] || { echo "FAIL: unexpected version '$VER'"; exit 1; }
+WHL_HOME="$TMP_DIR/home" WHL_TEAMS_DIR="$PWD/teams" "$TMP_DIR/whl" teams | grep -q "pr-review" || {
+  echo "FAIL: whl teams missing pr-review"; exit 1;
+}
+
+echo "== core LOC budget (<= 2500)"
+LOC="$(wc -l src/*.ts bin/*.ts bin/whl | awk 'END{print $1}')"
+echo "core_loc=$LOC"
+[ "$LOC" -le 2500 ] || { echo "FAIL: core LOC $LOC exceeds 2500"; exit 1; }
+
+echo "OK: check.sh green (tests, build, symlink CLI smoke, LOC=$LOC)"

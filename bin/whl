@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-DIR="$(cd "$(dirname "$0")/.." && pwd)"
-if [ -f "$DIR/dist/whl.mjs" ]; then
-  exec node "$DIR/dist/whl.mjs" "$@"
+SRC="$0"
+while [ -L "$SRC" ]; do
+  DIR="$(cd "$(dirname "$SRC")" && pwd)"
+  SRC="$(readlink "$SRC")"
+  [[ "$SRC" != /* ]] && SRC="$DIR/$SRC"
+done
+ROOT="$(cd "$(dirname "$SRC")/.." && pwd)"
+if [ -f "$ROOT/dist/whl.mjs" ]; then
+  exec node "$ROOT/dist/whl.mjs" "$@"
 fi
-exec node --experimental-strip-types "$DIR/bin/whl.ts" "$@"
+exec node --experimental-strip-types "$ROOT/bin/whl.ts" "$@"
