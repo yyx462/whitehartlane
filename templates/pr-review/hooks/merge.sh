@@ -371,6 +371,14 @@ EOF
         echo "$stop_banner" >&2
       fi
     fi
+    # THE ROUND CAP's banner (the owner's ruling: two rounds are the hard
+    # boundary): the door armed it when this was the last allowed round —
+    # the NEXT levy is refused at whl review (--force does not lift the
+    # cap; the owner's --extra-round buys one more). Older programs carry
+    # no banner: silence.
+    if [ -n "${STOP_CAP_BANNER:-}" ]; then
+      echo "$STOP_CAP_BANNER" >&2
+    fi
     # THE REFLECTION ASK (the owner's ruling, 2026-11-02): a loop that
     # keeps rejecting has a MECHANISM problem more often than a code
     # problem. CADENCE (the owner's numbers, 2026-11-02): silent

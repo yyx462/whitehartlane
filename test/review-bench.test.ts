@@ -1,13 +1,3 @@
-// test/review-bench.test.ts — the review bench's own lane (README:
-// test/review-bench/). Zero tokens, no agents: `live` is the one verb this file
-// never calls — its safety rail and its parsing are pinned on their own.
-//   1. the pool proves what it claims (seeded/control keys; history needs
-//      bundles + npm ci — `bench check --all` before a live lane)
-//   2. the rehearsal: the REAL chain on scripted minds — the §10 table, and
-//      prove's outcome for every scripted finding, read off the ledger
-//   3. the scorer's mechanical rules
-//   4. compare — the release gate
-//   5. what `live` reads: a job row, an old pr.md, a job trace, a history bundle
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -52,7 +42,6 @@ test.after(() => {
 const BENCH = join(import.meta.dirname, "review-bench", "bench.mjs")
 const cli = (...args: string[]) => spawnSync(process.execPath, [BENCH, ...args], { encoding: "utf8", timeout: 120_000 })
 
-// ── 1. the pool ─────────────────────────────────────────────────────
 test("the pool: eleven cases in the declared splits, and every seeded/control key proves what it claims", () => {
   const pool = loadCases()
   assert.deepEqual(pool.map((k) => k.id), [
@@ -80,7 +69,6 @@ test("the pool: eleven cases in the declared splits, and every seeded/control ke
   assert.ok(res.rows.every((r) => r.hidden), "no key is readable inside its case repo")
 })
 
-// ── 2. the rehearsal ────────────────────────────────────────────────
 const outcomesOf = (prog: string): Record<string, string> =>
   Object.fromEntries(
     readFileSync(join(prog, "data", "review", "ledger.jsonl"), "utf8")
@@ -94,8 +82,8 @@ const outcomesOf = (prog: string): Record<string, string> =>
 
 test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the §10 table", async (t) => {
   const ledgers = new Map<string, Record<string, string>>()
-  const levies: string[] = [] // the orchestrator stub logs every call under the store it is handed
-  const repos = new Map<string, string>() // each round's case repo, read off the program the door materialized
+  const levies: string[] = []
+  const repos = new Map<string, string>()
   const result = rehearse({
     peek: (kase, prog) => {
       void ledgers.set(kase.id, outcomesOf(prog))
@@ -172,7 +160,6 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
     assert.equal(c.coverage, 1)
     assert.equal(c.dups, 0)
     assert.equal(c.fix_items, 2, "two defects in two files stay two items — the list merges one bug filed many times, never two bugs")
-    // both keys fail on main too and the diff touches their files: the twin-path class
     assert.deepEqual(outcomes("m2-freshness"), { "principles-1": "incomplete-fix", "tests-1": "incomplete-fix" })
   })
 
@@ -193,19 +180,14 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
     const twin = repos.get("m2-freshness")!
     assert.ok(clean && twin)
     assert.notEqual(clean, twin)
-    // the accept moved main onto a two-parent merge in the control's repo…
     assert.match(git(clean, "log", "-1", "--format=%s", "main"), /^pr-review: accept/)
     assert.equal(git(clean, "rev-list", "--parents", "-n", "1", "main").split(" ").length, 3)
-    // …and left the twin's repo as built: main is the base, and pr is still ahead of it
     assert.equal(git(twin, "rev-parse", "main"), git(clean, "rev-parse", "main~1"))
     assert.equal(git(twin, "rev-parse", "main"), git(twin, "merge-base", "main", "pr"))
   })
 
   await t.test("PIN — a known hole in today's prove gate, NOT an approval: m1-expiry is ACCEPTED with both defects on board", () => {
-    // The repro statically imports src/expiry.ts, a module the base does not
-    // have. prove.sh cannot classify a BASE load error, calls it base-infra and
-    // demotes it to advisory (templates/pr-review/hooks/prove.sh, the base-infra
-    // arm) — so a defect that lives in a NEW file can never block.
+    // PIN: a known hole in the prove gate, not an approval — ADR 0018
     const c = row("m1-expiry")
     assert.equal(outcomes("m1-expiry")["tests-1"], "base-infra", "the repro must fail to LOAD on base for this pin to mean anything")
     assert.equal(c.verdict, "accept")
@@ -241,7 +223,6 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
     assert.equal(c.blocked, 5)
     assert.equal(c.dups, 1)
     assert.equal(c.extra, 1, "questions-2 at src/doors/review.ts:73 — its trunk test is another PR's and passes on this head")
-    // FOUR items, one per window (its case.toml: "5 blocked, 4 windows") — the unkeyed questions-2 is a root cause of its own
     assert.equal(c.fix_items, 4)
   })
 
@@ -269,7 +250,6 @@ test("the rehearsal: the REAL chain on scripted minds (zero tokens) scores the �
   })
 })
 
-// ── 3. the scorer's mechanical rules ────────────────────────────────
 const defect = (id: string, file: string, line: number): KeyDefect => ({ id, file, line, severity: "P1", claim: "claim", test: `key/${id}.test.ts`, reference: "base" })
 const finding = (file: string, line_start: number, id = "f"): Finding => ({ id, location: { file, line_start } })
 const fakeCase = (over: Partial<Case> = {}): Case => ({ id: "x", title: "x", size: "small", source: "seeded", split: "dev", expect: "reject", key: [], dir: "", ...over })
@@ -333,11 +313,9 @@ test("scorer: one finding satisfies at most ONE key — two defects 30 lines apa
     const c = scoreCase(kase, { verdict: "reject", blocked, advisory: [] })
     return [c.hits, c.coverage, c.dups, c.extra]
   }
-  // before this rule ONE finding scored coverage 2/2 here: it sat inside both windows
   assert.deepEqual(shape([finding("src/a.ts", 110)]), [1, 0.5, 0, 0], "one finding between the keys belongs to the nearer one only")
   assert.deepEqual(shape([finding("src/a.ts", 110), finding("src/a.ts", 120)]), [2, 1, 0, 0])
   assert.deepEqual([nearestKey(finding("src/a.ts", 115), keys), nearestKey(finding("src/a.ts", 100), keys), nearestKey(finding("src/a.ts", 130), keys)], [0, 0, 1], "a tie goes to the first key in order")
-  // a matching finding on an already-hit key is a dup, never extra — whatever order the lens filed them in
   const counts = (blocked: Finding[]) => shape(blocked).filter((_, i) => i !== 1)
   assert.deepEqual(counts([finding("src/a.ts", 105), finding("src/a.ts", 110)]), [1, 1, 0])
   assert.deepEqual(counts([finding("src/a.ts", 110), finding("src/a.ts", 105)]), [1, 1, 0])
@@ -387,7 +365,6 @@ test("aggregate: Σhits/Σkey, the control sum, dup ratio, nearest-rank walls, u
   assert.deepEqual(aggregateOf([]), { coverage: null, verdict_accuracy: null, false_positives: null, dup_ratio: null, fix_items_total: 0, unkeyed: 0, advisory_mean: null, wall_p50: null, wall_p90: null, wall_max: null, under_10_share: null, tok_in: null, tok_out: null, n: 0 })
 })
 
-// ── 4. compare: the release gate ────────────────────────────────────
 const POOL = "p".repeat(64)
 const result = (cases: CaseScore[], over: Partial<Result> = {}): Result => ({
   lane: "lane",
@@ -420,16 +397,12 @@ test("compare: PASS when nothing gated regressed, with the watch columns beside"
   const same = compareResults(result(before()), result(before()))
   assert.equal(same.exit, 0)
   assert.match(same.lines.join("\n"), /PASS =/)
-  // a longer fix list alone never fails the gate — it is watched, not gated
   const noisyPlan = compareResults(result(better()), result(better().map((c) => ({ ...c, fix_items: c.fix_items + 9 }))))
   assert.equal(noisyPlan.exit, 0)
   assert.match(noisyPlan.lines.join("\n"), /^fix_items_total\s+2\s+20\s+watch$/m)
 })
 
 test("compare: a rail that can no longer merge a clean PR REGRESSES — verdict accuracy is gated, with or without false positives", () => {
-  // the hole: the clean control ends `refused` or `none`, so nothing is
-  // blocked, false_positives stays 0 — and an un-gated verdict accuracy let
-  // that lane PASS
   const clean = () => [sc({ id: "c1-clean", source: "control", expect: "accept", verdict: "accept", verdict_ok: true, wall_min: 20, under_10: false })]
   for (const word of ["refused", "none", "reject"] as const) {
     const broken = [sc({ id: "c1-clean", source: "control", expect: "accept", verdict: word, verdict_ok: false, wall_min: 20, under_10: false })]
@@ -521,7 +494,6 @@ test("the CLI: cases lists the pool, compare on two synthetic files behaves, sco
   assert.equal(cli("compare", a, other).status, 2, "another pool hash is refused")
   assert.match(cli("compare", a, other).stdout, /pool changed between the runs/)
 
-  // a finished run dir: prove's verdict, merge's outcome marker, the job trace
   const home = process.env.AGENTIC_OS_HOME!
   const runDir = join(home, "sessions", "s-cli", "jobs", "j-cli", "run")
   mkdirSync(join(runDir, "data", "review"), { recursive: true })
@@ -531,7 +503,6 @@ test("the CLI: cases lists the pool, compare on two synthetic files behaves, sco
   assert.match(scored.stdout, /^c1-clean\s+accept\s+yes\s+0\s+0/m)
 })
 
-// ── 5. what `live` reads — pinned without ever calling it ──────────
 test("live's safety rail: it refuses to start under the rehearsal's guards", () => {
   assert.doesNotThrow(() => liveGuard({}))
   assert.throws(() => liveGuard({ AGENTIC_OS_ORCHESTRATOR: "/stub.mjs" }), /live: unset AGENTIC_OS_ORCHESTRATOR .* REAL pr-review jobs/)
@@ -569,8 +540,8 @@ test("live: a round's time and tokens come off the job's own trace", () => {
   ev(10, { kind: "unit.finished", unit: "principles", pass: true })
   ev(12, { kind: "unit.finished", unit: "tests", pass: true })
   ev(11, { kind: "unit.tokens", unit: "principles", input: 1000, output: 100 })
-  ev(20, { kind: "unit.finished", unit: "principles", pass: true }) // a retry settles again: the LAST finish is the lens's end
-  ev(20, { kind: "unit.tokens", unit: "principles", input: 3000, output: 250 }) // cumulative since 0: the last row per unit wins
+  ev(20, { kind: "unit.finished", unit: "principles", pass: true })
+  ev(20, { kind: "unit.tokens", unit: "principles", input: 3000, output: 250 })
   ev(12, { kind: "unit.tokens", unit: "tests", input: 500, output: 50 })
   ev(25, { kind: "job.retired", receipt: { status: "failed" } })
   const runDir = join(home, "sessions", "s-bench", "jobs", "j-bench", "run")
@@ -583,7 +554,6 @@ test("live: a round's time and tokens come off the job's own trace", () => {
   assert.equal(timing.tok_out, 300)
   assert.deepEqual(timingOf(join(home, "nowhere")), { wall_min: null, lens_min: {}, tok_in: null, tok_out: null })
 
-  // the commission ends with the MERGE: a merge stage that refused overrides prove's word
   writeFileSync(join(runDir, "data", "review", "verdict.json"), JSON.stringify({ verdict: "accept", blocked: [], advisory: [{ id: "x-1" }] }))
   const kase = loadCases().find((k) => k.id === "c1-clean")!
   assert.equal(scoreRunDir(kase, runDir).verdict, "accept", "no outcome marker yet: prove's verdict stands")
@@ -602,21 +572,16 @@ test("fix_items: the round's own fix plan when it carries the verdict exactly, e
   const runDir = join(home, "sessions", "s-plan", "jobs", "j-plan", "run")
   mkdirSync(join(runDir, "data", "review"), { recursive: true })
   const kase = loadCases().find((k) => k.id === "c2-twin")!
-  // one bug filed three times, three spellings of one file: ONE item under the rail's rule
   const blocked = [finding("src/stop.ts", 3, "principles-1"), finding("./src/stop.ts", 12, "tests-1"), { id: "tests-2", location: { file: "src/x/../stop.ts", line_start: 9 } }]
   writeFileSync(join(runDir, "data", "review", "verdict.json"), JSON.stringify({ verdict: "reject", blocked, advisory: [] }))
-  // no plan (a round from before the fix list, or one divide never reached): the rule, never a re-spelling
   assert.equal(scoreRunDir(kase, runDir).fix_items, 1)
-  // a plan is the measure when it carries this verdict's findings exactly — its length wins over the rule
   const plan = join(runDir, "data", "review", "fix-plan.json")
   writeFileSync(plan, JSON.stringify([{ item: "F1", findings: ["principles-1"] }, { item: "F2", findings: ["tests-1", "tests-2"] }]))
   assert.equal(scoreRunDir(kase, runDir).fix_items, 2)
-  // a plan another round left behind, or an unreadable one, does not speak for this round
   for (const stale of [JSON.stringify([{ item: "F1", findings: ["momentum-1"] }]), "not json"]) {
     writeFileSync(plan, stale)
     assert.equal(scoreRunDir(kase, runDir).fix_items, 1)
   }
-  // two defects in two files are two items; a verdict-less round has none
   writeFileSync(join(runDir, "data", "review", "verdict.json"), JSON.stringify({ verdict: "reject", blocked: [finding("src/a.ts", 3, "a-1"), finding("src/b.ts", 900, "b-1")], advisory: [] }))
   assert.equal(scoreRunDir(kase, runDir).fix_items, 2)
   assert.equal(scoreRunDir(kase, join(home, "nowhere")).fix_items, 0)

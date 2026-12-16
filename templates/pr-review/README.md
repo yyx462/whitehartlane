@@ -119,6 +119,20 @@ Every PR-generating stage gets the same tail:
   repros needing node_modules classify bogus, never block wrong.
 - **Prove cap 12**: at most 12 repros proven per review (each ≤3 runs
   ≤60s); the excess degrade to advisory with a receipt in verdict.json.
+- **The loop is capped**: a branch spends at most `[stop] max_rounds`
+  rejected rounds in a row (default 2, read from the BASE commit's
+  `review-gate.toml`, like the band). The merge stage's reject banner
+  announces the last allowed round; the next `whl review` levy is
+  REFUSED with a receipt — round N of max, the last verdict and its
+  feedback, and two exits: the overrule door at the last judged head
+  (`whl ship <repo> --pr <n> --overrule <file.json>`, which merges
+  exactly the bytes that verdict judged), or the owner. `--force` does
+  not lift the cap; `--extra-round` is its own key — ONE more hunting
+  round, on record, and only one: after that round rejects too, the door
+  refuses again, and what remains is the overrule door or the owner
+  raising `max_rounds` on the trunk (a visible, versioned change). The
+  cap counts rounds, not merit: a sound third round is refused too, and
+  a fix pushed after the cap cannot be re-reviewed yet.
 - **Assert-vs-load heuristic**: a repro "fails on an assertion" iff it
   exits nonzero without a module/syntax error on stdout+stderr.
 - **The divider IS mechanical now**: hooks/divide.sh broadcasts every

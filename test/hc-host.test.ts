@@ -152,3 +152,47 @@ test("parseSpawnArgs validates --show, --runtime, and agent-scoped default model
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("HcHost accepts folder-trust dialog with enter and cleans up leaked terminal on send failure", () => {
+  const dir = tmpDir("whl-hc-banner-")
+  try {
+    const brief = join(dir, "brief.md")
+    writeFileSync(brief, "Write PONG")
+
+    // Case 1: folder trust prompt -> sends enter -> sends brief cleanly
+    const calls1: string[][] = []
+    const host1 = new HcHost({
+      show: "sidebar",
+      hcRun: (args) => {
+        calls1.push(args)
+        if (args[0] === "run") return { status: 0, stdout: '{"address":"t7a"}' }
+        if (args[0] === "get") {
+          return { status: 0, stdout: '{"state":"live","status":{"app":"antigravity","kind":"permission","msg":"Trust this folder?","state":"blocked"}}' }
+        }
+        return { status: 0, stdout: "" }
+      },
+      appRun: () => ({ status: 0, stdout: "" }),
+    })
+    assert.equal(host1.inhabit("w-agy", "w-agy", { kind: "agy", briefPath: brief, cwd: dir, hold: false }), true)
+    assert.ok(calls1.some((c) => c[0] === "keys" && c[1] === "t7a" && c[2] === "enter"))
+    assert.ok(calls1.some((c) => c[0] === "send" && c[1] === "t7a" && c[2] === "Write PONG"))
+
+    // Case 2: send fails persistently -> cleans up terminal with kill + rm so retry never hits name_taken
+    const calls2: string[][] = []
+    const host2 = new HcHost({
+      show: "sidebar",
+      hcRun: (args) => {
+        calls2.push(args)
+        if (args[0] === "run") return { status: 0, stdout: '{"address":"t7b"}' }
+        if (args[0] === "send") return { status: 1, stdout: "" }
+        return { status: 0, stdout: "" }
+      },
+      appRun: () => ({ status: 0, stdout: "" }),
+    })
+    assert.equal(host2.inhabit("w-fail", "w-fail", { kind: "agy", briefPath: brief, cwd: dir, hold: false }), false)
+    assert.ok(calls2.some((c) => c[0] === "kill" && c[1] === "t7b"))
+    assert.ok(calls2.some((c) => c[0] === "rm" && c[1] === "t7b"))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

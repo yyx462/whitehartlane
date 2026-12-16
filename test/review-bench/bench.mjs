@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// bench.mjs — the thin CLI wrapper (bin/whl's house style): runs bench.ts
-// under --experimental-strip-types, so one spelling works on every node the
-// repo supports. `node test/review-bench/bench.mjs <verb>`.
 import { spawnSync } from "node:child_process"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"

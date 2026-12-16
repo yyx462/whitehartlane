@@ -1,0 +1,9 @@
+{
+  "scope": [
+    "test/review-bench/bench.ts",
+    "test/review-bench/bench.mjs",
+    "test/review-bench/scripted/*.ts",
+    "test/review-bench.test.ts"
+  ],
+  "maxCommentLines": 7
+}
