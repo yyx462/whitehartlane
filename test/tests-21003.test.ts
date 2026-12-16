@@ -31,10 +31,13 @@
 // nothing in the repo currently holds it.
 
 import assert from "node:assert/strict"
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
+
+process.env.AGENTIC_OS_HOME = mkdtempSync(join(tmpdir(), "whl-t21003-home-"))
+test.after(() => rmSync(process.env.AGENTIC_OS_HOME!, { recursive: true, force: true }))
 
 const { hooksFromDir } = await import("../src/doors/hooks.ts")
 const { cycle } = await import("../src/engines/orchestrator.ts")

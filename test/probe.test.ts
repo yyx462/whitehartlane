@@ -3,11 +3,14 @@
 // j-64e035: counts = "true" printed nothing, the fatal landed at
 // report time, and 79 minutes of clean coworker work died with it.
 import assert from "node:assert/strict"
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { loadManifest, probeHooks } from "../src/doors/hooks.ts"
+
+process.env.AGENTIC_OS_HOME = mkdtempSync(join(tmpdir(), "whl-probe-home-"))
+test.after(() => rmSync(process.env.AGENTIC_OS_HOME!, { recursive: true, force: true }))
 
 const EXAMPLE = join(import.meta.dirname, "fixtures", "three-lookups")
 

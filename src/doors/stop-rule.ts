@@ -23,6 +23,13 @@
 // against this repo's own round history (11 rounds replayed:
 // novel≤1 ×2 with no stuck and no P0 never fires spuriously — see
 // test/stop-rule.test.ts's replay fixture), never hand-picked.
+//
+// THE ROUND CAP (the owner's ruling, 2026-12: two rounds are the hard
+// boundary) is the one [stop] parameter that refuses: at max_rounds
+// rejected rounds the review door refuses the next levy. --force is the
+// off-switch's key and does not lift it; --extra-round buys ONE more
+// hunting round, on record. The pieces here are pure; review.ts's
+// roundCapDecision composes them.
 import { execFileSync } from "node:child_process"
 import { parse as parseToml } from "smol-toml"
 
@@ -32,9 +39,9 @@ import { parse as parseToml } from "smol-toml"
 // questions-27 were three ids for one verdictsForBranch bug).
 export type BlockedLike = { id?: string; severity?: string; location?: { file?: string; line_start?: number } }
 
-export type StopConfig = { rounds: number; novelMax: number; minRounds: number }
+export type StopConfig = { rounds: number; novelMax: number; minRounds: number; maxRounds: number }
 
-export const DEFAULT_STOP: StopConfig = { rounds: 2, novelMax: 1, minRounds: 2 }
+export const DEFAULT_STOP: StopConfig = { rounds: 2, novelMax: 1, minRounds: 2, maxRounds: 2 }
 
 export function bucketOf(b: BlockedLike): string {
   const file = (b.location?.file ?? "?").split("/").pop() ?? "?"
@@ -114,11 +121,70 @@ export function stopConfigOf(repo: string, opts: { base?: string } = {}): StopCo
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     })
-    const t = parseToml(raw) as { stop?: { rounds?: unknown; novel_max?: unknown; min_rounds?: unknown } }
+    const t = parseToml(raw) as { stop?: { rounds?: unknown; novel_max?: unknown; min_rounds?: unknown; max_rounds?: unknown } }
     const s = t.stop ?? {}
     const num = (v: unknown, d: number) => (typeof v === "number" && v >= 1 ? Math.floor(v) : d)
-    return { rounds: num(s.rounds, DEFAULT_STOP.rounds), novelMax: num(s.novel_max, DEFAULT_STOP.novelMax), minRounds: num(s.min_rounds, DEFAULT_STOP.minRounds) }
+    return {
+      rounds: num(s.rounds, DEFAULT_STOP.rounds),
+      novelMax: num(s.novel_max, DEFAULT_STOP.novelMax),
+      minRounds: num(s.min_rounds, DEFAULT_STOP.minRounds),
+      maxRounds: num(s.max_rounds, DEFAULT_STOP.maxRounds),
+    }
   } catch {
     return DEFAULT_STOP
   }
+}
+
+// the cap's counter: verdicts = the branch's rows, NEWEST FIRST (the
+// order verdictsForBranch hands them). ROUNDS ARE ROWS — a re-levy at
+// unchanged bytes that rejected again spent a round. Only an accept
+// stops the count; a row with no usable verdict (a dead round) is
+// transparent: it neither counts nor resets.
+export function rejectedRounds(verdicts: ReadonlyArray<{ verdict?: string }>): number {
+  let n = 0
+  for (const v of verdicts) {
+    if (v.verdict === "accept") break
+    if (v.verdict === "reject") n++
+  }
+  return n
+}
+
+// the cap's exits — ONE text for the door's receipt and the merge stage's
+// banner. Honest about today's state: the overrule door works at the last
+// judged head only, and a fix pushed after the cap cannot be re-reviewed
+// yet. `extra`: the single --extra-round is still to grant (the branch
+// sits AT the cap). Past it the door refuses again and names what remains.
+export function capExits(repo: string, pr?: string, opts: { extra?: boolean } = {}): string {
+  const overrule = `the overrule door, AT THE LAST JUDGED HEAD: whl ship ${repo} --pr ${pr ?? "<n>"} --overrule <file.json>, every blocked finding answered with a one-line why (it merges exactly the bytes that verdict judged)`
+  const limit = "A fix pushed after the cap cannot be re-reviewed yet: its head has no verdict to overrule, and this door refuses its levy"
+  return opts.extra
+    ? `two legal exits — (1) ${overrule}; (2) ask the owner, who may grant one more round (--extra-round, on record). ${limit}`
+    : `what remains — (1) ${overrule}; (2) the verify-only exit for a pushed fix (another PR, in flight — not shipped yet); (3) the owner raising [stop] max_rounds in the trunk's review-gate.toml (a visible, versioned change). ${limit}`
+}
+
+// the door's refusal receipt (the bin prints it as `review: ${…}`)
+export function capRefusal(opts: {
+  rejected: number
+  max: number
+  extra: boolean
+  verdictPath: string
+  head?: string
+  feedbackDir?: string
+  repo: string
+  pr?: string
+}): string {
+  return [
+    `REFUSED — round ${opts.rejected} of max ${opts.max}: this branch's last ${opts.rejected} round(s) all rejected and [stop] max_rounds = ${opts.max} (the base commit's value; the default when absent) caps the loop — the next levy would be round ${opts.rejected + 1}; nothing is booked${opts.extra ? "" : " — and past the one extra round --extra-round buys"}`,
+    `  the last verdict (reject${opts.head ? ` at ${opts.head.slice(0, 12)}` : ""}): ${opts.verdictPath}${opts.feedbackDir ? ` — its feedback: ${opts.feedbackDir}/` : ""}`,
+    `  ${capExits(opts.repo, opts.pr, { extra: opts.extra })}`,
+  ].join("\n")
+}
+
+// the merge stage's banner: "" unless this levy is the last allowed round
+// or the extra round after it (ONE seat for that threshold) — merge.sh's
+// reject arm prints what the door armed
+export function capBanner(opts: { round: number; max: number; repo: string; pr?: string }): string {
+  if (opts.round < opts.max) return ""
+  const spent = opts.round > opts.max
+  return `merge: round ${opts.round} of max ${opts.max} — ${spent ? "the extra round is spent" : "the round cap is reached"}: the NEXT whl review levy on this branch will be refused. ${capExits(opts.repo, opts.pr, { extra: !spent })}`
 }

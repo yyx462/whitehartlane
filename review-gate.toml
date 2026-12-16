@@ -37,7 +37,16 @@ strictness = "strict"
 # rule that ends its own review. Defaults below are MEASURED against
 # this repo's own 11-round history (novel≤1 ×2 consecutive rounds,
 # nothing stuck, no P0 — never fires spuriously on the replay).
+# max_rounds is the one key that REFUSES (the owner's ruling: two
+# rounds are the hard boundary): at that many rejected rounds in a row
+# on a branch, `whl review` refuses the next levy — overrule at the
+# last judged head (whl ship … --overrule) or ask the owner. --force is
+# the off-switch's key and does not lift it; --extra-round buys ONE
+# more hunting round, on record — and only one. Once that round rejected
+# too, the door refuses again: raising this value here, on the trunk, is
+# the owner's way further (a visible, versioned change).
 [stop]
 min_rounds = 2   # good faith first — never round 1
 rounds = 2       # K: consecutive quiet rounds the criterion demands
 novel_max = 1    # N: novel root-cause buckets allowed per round
+max_rounds = 2   # rejected rounds in a row a branch may spend

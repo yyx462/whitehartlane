@@ -11,6 +11,8 @@
 // mid-run, so the docs-only skip lives here, at the door):
 //   - resolve base/head to SHAs, refuse moved/rebased inputs
 //   - docs-only diff → print the skip receipt, exit 0, no job
+//   - the round cap (roundCapDecision, called by the bin ahead of the
+//     gate): max_rounds rejected rounds on the lineage → refuse the levy
 // The materializer: copy the template, write review/config.sh (the
 // hooks' single config, generated — shell-sourceable), copy the repo's
 // own INVARIANTS.md / QUESTIONS.md when they exist (the template's are
@@ -19,10 +21,10 @@
 // judge the program (prepareRun in check mode — grammar, deliverables).
 import { execFileSync } from "node:child_process"
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { basename, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { parse as parseToml } from "smol-toml"
 import { verdictsForBranch } from "./ship.ts"
-import { clustersOf, stopConfigOf } from "./stop-rule.ts"
+import { DEFAULT_STOP, capBanner, capRefusal, clustersOf, rejectedRounds, stopConfigOf } from "./stop-rule.ts"
 
 export type ReviewArgs = {
   repo: string
@@ -83,6 +85,65 @@ const git = (repo: string, ...args: string[]): string =>
   execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim()
 
 const shellQuote = (s: string): string => `'${String(s).replace(/'/g, `'\\''`)}'`
+
+// THE ROUND CAP at the door (the owner's ruling: two rounds are the hard
+// boundary). The branch's leading rejected rounds — verdict ROWS on its
+// lineage, newest first, counted until the last accept — against
+// [stop] max_rounds from the BASE commit (the trusted side, like every
+// stop parameter). --extra-round buys exactly ONE round past the cap:
+// available while the branch sits AT it, spent once that round rejected
+// too. An input the materializing door refuses anyway (an unresolvable
+// ref, a head not ahead of its base) is not the cap's to speak on.
+export type RoundCap =
+  | { capped: false; rejected: number; max: number }
+  | { capped: true; rejected: number; max: number; extra: boolean; headSha: string; baseSha: string; why: string; ledger: string }
+
+export function roundCapDecision(repo: string, baseRef: string, headRef: string, opts: { pr?: string } = {}): RoundCap {
+  const free = (rejected = 0, max = DEFAULT_STOP.maxRounds): RoundCap => ({ capped: false, rejected, max })
+  let seen: { max: number; baseSha: string; headSha: string; priors: ReturnType<typeof verdictsForBranch> } | undefined
+  try {
+    const baseSha = git(repo, "rev-parse", `${baseRef}^{commit}`)
+    const headSha = git(repo, "rev-parse", `${headRef}^{commit}`)
+    execFileSync("git", ["-C", repo, "merge-base", "--is-ancestor", baseSha, headSha], { stdio: ["ignore", "ignore", "ignore"] })
+    if (baseSha !== headSha) {
+      seen = { max: stopConfigOf(repo, { base: baseSha }).maxRounds, baseSha, headSha, priors: verdictsForBranch(repo, headSha, { base: baseSha }) }
+    }
+  } catch {
+    // an unreadable store or trunk is not a cap (fail-safe: more review)
+    return free()
+  }
+  if (!seen) return free()
+  const { max, baseSha, headSha, priors } = seen
+  const rejected = rejectedRounds(priors.map((h) => h.verdict))
+  // when the count is ≥ 1 the newest row is a reject: the verdict the
+  // receipt must point at
+  const last = priors.find((h) => h.verdict.verdict === "reject")
+  if (rejected < max || !last) return free(rejected, max)
+  // the feedback lives beside the run's data/review/ — reported only
+  // when it is there to read
+  const feedback = join(dirname(dirname(dirname(last.path))), "feedback")
+  const extra = rejected === max
+  const fact = `round cap — ${rejected} of max ${max} rejected round(s) on this branch ([stop] max_rounds, the base commit)`
+  return {
+    capped: true,
+    rejected,
+    max,
+    extra,
+    headSha,
+    baseSha,
+    why: capRefusal({
+      rejected,
+      max,
+      extra,
+      verdictPath: last.path,
+      head: last.verdict.head,
+      feedbackDir: existsSync(feedback) ? feedback : undefined,
+      repo,
+      pr: opts.pr,
+    }),
+    ledger: `${fact} — the door refused the next levy${extra ? "" : " (--extra-round is spent)"}`,
+  }
+}
 
 // The pin's landing (r19 tests-1): INSIDE the [workflow] table the
 // run-time reads — never the first `model =` line in any other table.
@@ -1171,7 +1232,8 @@ export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewRea
   // the verdict's judgedFrom; pre-delta verdicts read the full span,
   // so their from is their base), plus THIS round's span — merge.sh
   // sweeps them for gaps before any accept merges.
-  const priorsOldestFirst = verdictsForBranch(repo, headSha, { base: baseSha }).reverse()
+  const priorsNewestFirst = verdictsForBranch(repo, headSha, { base: baseSha })
+  const priorsOldestFirst = priorsNewestFirst.slice().reverse()
   const stopHistoryHandDown = JSON.stringify(
     priorsOldestFirst.map((h) => ({ buckets: clustersOf(h.verdict.blocked), p0: h.verdict.blocked.some((b) => b.severity === "P0") })),
   )
@@ -1179,7 +1241,15 @@ export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewRea
     ...priorsOldestFirst.map((r) => `${r.verdict.judgedFrom ?? r.verdict.base}:${r.verdict.head}`),
     `${spanFrom}:${headSha}`,
   ].join(" ")
-  const stopCfgHandDown = JSON.stringify(stopConfigOf(repo, { base: baseSha }))
+  const stopCfg = stopConfigOf(repo, { base: baseSha })
+  const stopCfgHandDown = JSON.stringify(stopCfg)
+  // THE ROUND CAP's banner, ARMED HERE: capBanner answers "" unless this
+  // levy is the last allowed round (the branch's rejected rounds so far +
+  // this one reach max_rounds) — merge.sh's reject arm prints it. The
+  // next door reads the same count from the store and refuses.
+  const capRound = rejectedRounds(priorsNewestFirst.map((h) => h.verdict)) + 1
+  const prNum = prOf(head)
+  const armed = capBanner({ round: capRound, max: stopCfg.maxRounds, repo, pr: prNum })
   const lines = [
     "# generated by `whl review` — the review program's single config (sourced by every hook)",
     `REPO=${shellQuote(repo)}`,
@@ -1231,10 +1301,11 @@ export function prepareReview(args: ReviewArgs, templateRoot: string): ReviewRea
     // cannot loosen the rule that ends its own review.
     `STOP_HISTORY=${shellQuote(stopHistoryHandDown)}`,
     `STOP_CFG=${shellQuote(stopCfgHandDown)}`,
+    `STOP_CAP_BANNER=${shellQuote(armed)}`,
     `MERGE_CMD=${shellQuote(args.mergeCmd ?? "")}`,
     // the PR the review speaks to (the gh arm of the drift guard and
     // the receipt channel need its number)
-    `PR_NUM=${shellQuote(prOf(head))}`,
+    `PR_NUM=${shellQuote(prNum)}`,
     // the STAGED program dir — the merge stage writes the commission's
     // outcome marker there, and the watcher waits on THAT (the last
     // stage's seat: the commission ends with the merge, not with the

@@ -1,6 +1,3 @@
-// c2-twin — principles names the defect, tests names it TWICE under two ids,
-// momentum ships a repro that passes. Expected: reject, 1 hit, 3 blocked,
-// 2 dups, 0 extra — one bug is one hit however many lenses find it.
 import { key, refuted, repro, type MindScript } from "./mind.ts"
 
 export default {

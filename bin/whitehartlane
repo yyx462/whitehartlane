@@ -24,11 +24,12 @@ import { fileURLToPath } from "node:url"
 /** @typedef {import("../src/store.ts").JobRecord} JobRecord */
 import { linkVerdictSeat, prepareRun, spawnerFromArgs } from "../src/doors/run.ts"
 import { materializeTaskProgram, parseSpawnArgs, waitForJob } from "../src/doors/spawn.ts"
-import { detectTrunk, prepareReview, reviewReceipt } from "../src/doors/review.ts"
-import { gateReceipt, LENSES, runGate, shipConfigOf, gateFeatures, appendLedgerRow, appendRefusalRow, offSwitchDecision } from "../src/doors/review-gate.ts"
+import { detectTrunk, prepareReview, reviewReceipt, roundCapDecision } from "../src/doors/review.ts"
+import { gateReceipt, LENSES, runGate, shipConfigOf, gateFeatures, appendLedgerRow, appendRefusalRow, appendExtraRoundRow, offSwitchDecision } from "../src/doors/review-gate.ts"
 import { ghPrComment, q, resolveCaller, spawnSupervisor, supervisorBrief } from "../src/doors/ship-supervisor.ts"
 import { killLogPath, sweepZombies } from "../src/doors/watcher-sweep.ts"
 import { overruleComment, shipCheck, verdictsForBranch, verdictsForHead } from "../src/doors/ship.ts"
+import { fixTarget, verifiedFixComment, verifyFix as verifyRepros } from "../src/doors/verify-fix.ts"
 import { stopConfigOf, stopEligibility } from "../src/doors/stop-rule.ts"
 import { refreshWait } from "../src/doors/refresh.ts"
 import { defaultRunner, jsonAt } from "../src/doors/runners.ts"
@@ -80,6 +81,10 @@ function parseDuration(raw) {
   const ms = Number(m[1]) * scale
   return Number.isFinite(ms) && ms > 0 ? ms : null
 }
+
+// WHO asked — the identity a ledger row names when a door records an
+// override (the ship door's receipt, the round cap's extra round)
+const callerId = () => (process.env.OPENCODE_SESSION_ID ? `opencode:${process.env.OPENCODE_SESSION_ID}` : process.env.USER ?? "unknown")
 
 /** @typedef {{ label: string, pane: string }} LivePane */
 
@@ -626,6 +631,15 @@ optional:
       If the door refuses because the killed run's Job still reads
       running (a SIGKILL leaves it that way): run "whl sweep" to
       orphan the dead run, then re-levy
+    - the loop is CAPPED: after [stop] max_rounds rejected rounds in a
+      row on a branch (default 2, read from the BASE commit) the next
+      levy is refused — overrule at the last judged head (whl ship
+      <repo> --pr <n> --overrule <file.json>), or ask the owner.
+      --force does NOT lift the cap (it is the off-switch's key);
+      --extra-round is the cap's own: ONE more hunting round, on record
+      — and only one. After that round rejects too, what remains is the
+      overrule door, or the owner raising max_rounds in the trunk's
+      review-gate.toml (a visible, versioned change)
     - reviewers never write the repo; tests are adopted by the fix
       commit (verdict.json adopt[] lists them)
 
@@ -645,7 +659,7 @@ optional:
     if (!positional) {
       console.error("usage: whitehartlane review <repo> [--base <ref>] [--head <ref>] [--model <provider/model>] [--title <s>] [--author <s>]")
       console.error("                               [--merge-cmd <cmd>] [--trace-dir <dir>] [--body-file <f>] [--out <dir>] [--gate-only]")
-      console.error("                               [--from <tool>:<sid> | --unattended] [--pr <n>] [--auto] [--roster <lenses>] [--force]")
+      console.error("                               [--from <tool>:<sid> | --unattended] [--pr <n>] [--auto] [--roster <lenses>] [--force] [--extra-round]")
       process.exitCode = 2
       return
     }
@@ -688,6 +702,36 @@ optional:
     if (args.includes("--force")) {
       console.log("review: --force — the commissioner overrides the project contract on record (auto = false noted in the ledger)")
       appendRefusalRow(resolve(positional), val("head") ?? "HEAD", "--force override — the commissioner levied over auto = false; the contract stands")
+    }
+    // THE ROUND CAP (the owner's ruling: two rounds are the hard
+    // boundary): a branch at [stop] max_rounds rejected rounds levies no
+    // new round. TWO LAWS, TWO KEYS — --force is the off-switch's and
+    // does NOT lift the cap; --extra-round is the cap's own: ONE more
+    // hunting round, on record. Ahead of the gate (no decision row may
+    // promise a levy the cap refuses), before anything is booked.
+    const capRepo = resolve(positional)
+    const capHead = val("head") ?? "HEAD"
+    const cap = roundCapDecision(capRepo, val("base") ?? detectTrunk(capRepo) ?? "master", capHead, { pr: val("pr") })
+    const extraRound = args.includes("--extra-round")
+    if (cap.capped && !(extraRound && cap.extra)) {
+      appendRefusalRow(capRepo, capHead, cap.ledger)
+      console.error(`review: ${cap.why}`)
+      process.exitCode = 2
+      return
+    }
+    if (cap.capped && !gateOnly) {
+      const round = cap.rejected + 1
+      console.log(`review: --extra-round — one more round past the cap, on record (round ${round} of max ${cap.max})`)
+      appendExtraRoundRow({
+        repo: capRepo,
+        head: capHead,
+        headSha: cap.headSha,
+        baseSha: cap.baseSha,
+        by: callerId(),
+        round,
+        max: cap.max,
+        why: `extra round — round ${round} levied over the round cap (${cap.rejected} of max ${cap.max} rejected round(s) on this branch, [stop] max_rounds)`,
+      })
     }
     // the gate runs FIRST (review-gate.ts): facts → one `jev run`
     // (four noul, one per lens) → roster + dropout audit + ledger row.
@@ -1066,11 +1110,23 @@ optional:
     }
     const sFlags = new Set(["--pr", "--head", "--base", "--overrule", "--merge-cmd", "--by"])
     const sRepo = sArgs.find((a, i) => i === 0 || (a && !a.startsWith("-") && !sFlags.has(sArgs[i - 1])))
-    const usage = () => {
-      console.error("usage: whitehartlane ship <repo> --pr <n> --overrule <file.json> [--base <trunk>] [--head <ref>] [--merge-cmd <cmd>] [--by <who>]")
-      console.error("       the overrule file: { \"<finding-id>\": \"one line why\", … } — every blocked finding answered")
+    const verifyFix = sArgs.includes("--verify-fix")
+    const usageText = [
+      "usage: whitehartlane ship <repo> --pr <n> (--overrule <file.json> | --verify-fix) [--base <trunk>] [--head <ref>] [--merge-cmd <cmd>] [--by <who>]",
+      "       the overrule file: { \"<finding-id>\": \"one line why\", … } — every blocked finding answered",
+      "       --verify-fix: a head NEWER than the last reject — every blocked finding's own repro must pass on it (twice, on a detached checkout); the fix commits are not re-reviewed",
+    ].join("\n")
+    if (sArgs.includes("--help") || sArgs.includes("-h")) {
+      console.log(usageText)
+      return
     }
-    if (!sRepo || !sVal("pr") || !sVal("overrule")) {
+    const usage = () => console.error(usageText)
+    if (sVal("overrule") && verifyFix) {
+      console.error("ship: --overrule and --verify-fix are two doors — pass one")
+      process.exitCode = 2
+      return
+    }
+    if (!sRepo || !sVal("pr") || (!sVal("overrule") && !verifyFix)) {
       usage()
       process.exitCode = 2
       return
@@ -1112,8 +1168,21 @@ optional:
     // repoRounds counts HEADS, not rows (momentum-9201's twin seat):
     // the caller fed the verdict-row count, so a re-levy at unchanged
     // bytes still opened the override through the repoRounds door.
-    const repoRounds = new Set(verdictsForBranch(repoAbs, headSha, { base: baseSha }).map((r) => r.verdict.head)).size
-    const check = shipCheck({ headSha, overruleFile: sVal("overrule"), rounds, repoRounds, minRounds: stopCfg.minRounds })
+    const branch = verdictsForBranch(repoAbs, headSha, { base: baseSha })
+    const repoRounds = new Set(branch.map((r) => r.verdict.head)).size
+    // --verify-fix is the other door: a fix no next round can judge
+    // ships on its own proof — every blocked finding's repro passes on
+    // the new head (src/doors/verify-fix.ts) — then the same guards
+    let check, stop
+    if (verifyFix) {
+      const target = fixTarget(repoAbs, headSha, branch)
+      if (target.ok) console.log(`ship: verifying fix — ${target.verdict.blocked.length} blocked finding(s) of the last verdict, their repros re-run on ${headSha.slice(0, 12)} (detached checkout)`)
+      const verified = target.ok ? verifyRepros({ repo: repoAbs, headSha, verdict: target.verdict, verdictPath: target.path }) : target
+      if (verified.degraded) console.error(`ship: ${verified.degraded}`)
+      check = verified.ok && target.ok ? { ok: true, verdict: target.verdict, passes: verified.passes } : verified
+    } else {
+      check = shipCheck({ headSha, overruleFile: sVal("overrule"), rounds, repoRounds, minRounds: stopCfg.minRounds })
+    }
     if (!check.ok) {
       console.error(`ship: ${check.why}`)
       process.exitCode = check.code
@@ -1126,12 +1195,13 @@ optional:
     // owner is sovereign either way — but it is recorded beside the
     // override forever: eligible overrules and stubborn overrules are
     // distinguishable in the ledger (the honesty trail)
-    const branchVerdicts = verdictsForBranch(repoAbs, headSha, { base: baseSha })
-    const stop = stopEligibility(
-      branchVerdicts.slice().reverse().map((h) => h.verdict.blocked),
-      stopCfg,
-    )
-    console.log(`ship: the gate's stop rule — ${stop.why}`)
+    if (!verifyFix) {
+      stop = stopEligibility(
+        branch.slice().reverse().map((h) => h.verdict.blocked),
+        stopCfg,
+      )
+      console.log(`ship: the gate's stop rule — ${stop.why}`)
+    }
     // THE BASE'S HALF (principles-45 / questions-34): this door is a
     // SECOND merge site, and until now it kept only the HEAD half of
     // merge.sh's drift guards — a base that moved during the review
@@ -1182,7 +1252,7 @@ optional:
     }
     // the merged bytes ARE the judged bytes (the momentum-200 class,
     // overrule arm): a verdict about old shas must not bless a moved head
-    const by = sVal("by") ?? (process.env.OPENCODE_SESSION_ID ? `opencode:${process.env.OPENCODE_SESSION_ID}` : process.env.USER ?? "unknown")
+    const by = sVal("by") ?? callerId()
     const pr = sVal("pr")
     // NEVER STALE BYTES AT THE MERGE BOUNDARY (momentum-500, principles-16,
     // tests-10011): the verdict judged one sha; `gh pr merge <n>` merges
@@ -1195,13 +1265,15 @@ optional:
     } catch {
       prHead = ""
     }
-    const judgedSha = check.verdict.head ?? headSha
+    const judgedSha = verifyFix ? headSha : (check.verdict.head ?? headSha)
     if (prHead !== judgedSha) {
-      console.error(`ship: the PR is at ${prHead.slice(0, 12) || "(unverifiable)"} but the verdict judged ${judgedSha.slice(0, 12)} — bytes no verdict judged would ride the override. Re-review the moved head, then ship.`)
+      console.error(verifyFix
+        ? `ship: the PR is at ${prHead.slice(0, 12) || "(unverifiable)"} but the repros passed on ${judgedSha.slice(0, 12)} — bytes nothing verified would ride the merge; re-verify the moved head`
+        : `ship: the PR is at ${prHead.slice(0, 12) || "(unverifiable)"} but the verdict judged ${judgedSha.slice(0, 12)} — bytes no verdict judged would ride the override. Re-review the moved head, then ship.`)
       process.exitCode = 1
       return
     }
-    const mergeCmd = sVal("merge-cmd") ?? `gh pr merge ${pr} --merge --subject "pr-review: override-merge (#${pr})"`
+    const mergeCmd = sVal("merge-cmd") ?? `gh pr merge ${pr} --merge --subject "pr-review: ${verifyFix ? "verified-fix" : "override"}-merge (#${pr})"`
     try {
       execFileSync("sh", ["-c", mergeCmd], { cwd: repoAbs, encoding: "utf8", timeout: 120_000 })
     } catch (err) {
@@ -1225,13 +1297,25 @@ optional:
       hot: ledgerRow.hotFiles,
       ps: null,
       roster: [],
-      action: "override",
+      action: verifyFix ? "verify-fix" : "override",
       audit: false,
       // the stop rule's fact beside the override (2026-11-01): eligible
       // overrules and against-the-rule overrules stay distinguishable
-      stop: stop.why,
+      stop: stop?.why,
+      ...(verifyFix ? { note: `verified fix — ${check.passes.length} of ${check.passes.length} findings resolved by their own repros; the fix commits were not re-reviewed` } : {}),
     })
-    const c = ghPrComment(pr, repoAbs, overruleComment({ pr, verdict: check.verdict, overrules: check.overrules, by, stop: stop.why }))
+    const c = ghPrComment(
+      pr,
+      repoAbs,
+      verifyFix
+        ? verifiedFixComment({ pr, verdict: check.verdict, headSha, by, passes: check.passes })
+        : overruleComment({ pr, verdict: check.verdict, overrules: check.overrules, by, stop: stop.why }),
+    )
+    if (verifyFix) {
+      if (!c.ok) console.error(`ship: merged, but the verified-fix receipt did not reach PR #${pr} (${c.out.split("\n")[0]}) — the ledger row stands; post the receipt by hand`)
+      console.log(`ship: PR #${pr} merged — verified fix: ${check.passes.length} of ${check.passes.length} finding(s) resolved by their own repros (the fix commits were not re-reviewed), receipt ${c.ok ? "on the PR" : "not delivered"}, ledger row written`)
+      return
+    }
     if (!c.ok) {
       console.error(`ship: merged, but the overrule receipt did not reach PR #${pr} (${c.out.split("\n")[0]}) — the ledger row stands; post the receipt by hand`)
       console.log(`ship: PR #${pr} merged under override — ${Object.keys(check.overrules).length} finding(s) overruled (round ${check.rounds}), receipt not delivered, ledger row written`)

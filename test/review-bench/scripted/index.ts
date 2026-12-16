@@ -1,6 +1,3 @@
-// scripted/index.ts — the rehearsal's cast: one mind script per seeded/control
-// case, and the old rail's real verdict.json per history case (copied whole,
-// never edited — the rehearsal does not re-run a 30-minute round to score it).
 import c1 from "./c1-clean.ts"
 import c2 from "./c2-twin.ts"
 import c3 from "./c3-discount.ts"
