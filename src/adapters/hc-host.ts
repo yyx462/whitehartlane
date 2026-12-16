@@ -182,6 +182,21 @@ export class HcHost implements AgentHost {
     return this.tidOf.get(label) ?? hcTerminalName(label)
   }
 
+  terminalIdOf(label: string): string | undefined {
+    return this.tidOf.get(label)
+  }
+
+  readScreen(label: string): string {
+    const r = this.hcRun(["read", this.targetFor(label)])
+    return r.status === 0 ? r.stdout : ""
+  }
+
+  sendKeys(label: string, ...keys: string[]): CmdResult {
+    const r = this.hcRun(["keys", this.targetFor(label), ...keys])
+    if (r.status === 0) this.sentAtOf.delete(label)
+    return { status: r.status, stdout: r.stdout, stderr: "" }
+  }
+
   private placeInApp(tid: string, kind: string, displayName: string): void {
     if (this.show === "sidebar") return
     const paneTitle = `↳ [${kind}] ${displayName}`
