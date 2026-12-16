@@ -1,10 +1,9 @@
-import { execFileSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { existsSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { resolve } from "node:path"
 import { defaultNotify, type NotifyFn } from "./notify.ts"
 import { createRuntime, type AgentRuntime, type StartSessionOpts } from "./runtime.ts"
 import type { RunMode, Store, TeamRecord } from "./store.ts"
+import { allocateWorktree, type WorktreeAllocation } from "./worktree.ts"
 
 export const MAX_HOPS = 3
 
@@ -38,21 +37,9 @@ export type DispatchResult = {
 
 export type DispatchDeps = {
   runtimeFactory?: (opts: Pick<StartSessionOpts, "agent" | "show">) => AgentRuntime
-  worktreeFactory?: (repo: string, runId: string) => { cwd: string; branch?: string; note?: string }
+  worktreeFactory?: (repo: string, runId: string) => WorktreeAllocation
   jevRunner?: (prompt: string) => "allow" | "deny" | null
   notify?: NotifyFn
-}
-
-function defaultWorktreeFactory(repo: string, runId: string): { cwd: string; branch?: string; note?: string } {
-  const abs = resolve(repo)
-  const parent = dirname(abs)
-  if (existsSync(join(parent, ".bear"))) {
-    const gwt = process.env.GWT_BIN || "/Users/sagebot/.local/bin/gwt"
-    const name = `whl-${runId}`
-    execFileSync(gwt, ["spawn", name], { cwd: parent, encoding: "utf8", timeout: 20_000 })
-    return { cwd: join(parent, name), branch: name }
-  }
-  return { cwd: abs, note: "no-.bear-fallback-to-repo" }
 }
 
 export function buildWorkerPrompt(req: DispatchRequest, team: TeamRecord): string {
@@ -125,7 +112,7 @@ export async function dispatchTask(store: Store, req: DispatchRequest, deps: Dis
   let resultBranch: string | undefined
 
   if (mode === "worktree") {
-    const alloc = (deps.worktreeFactory ?? defaultWorktreeFactory)(req.repo, runId)
+    const alloc = (deps.worktreeFactory ?? allocateWorktree)(req.repo, runId)
     cwd = alloc.cwd
     if (alloc.branch) {
       worktree = alloc.cwd
