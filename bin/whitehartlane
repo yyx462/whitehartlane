@@ -24,8 +24,8 @@ import { fileURLToPath } from "node:url"
 /** @typedef {import("../src/store.ts").JobRecord} JobRecord */
 import { linkVerdictSeat, prepareRun, spawnerFromArgs } from "../src/doors/run.ts"
 import { materializeTaskProgram, parseSpawnArgs, waitForJob } from "../src/doors/spawn.ts"
-import { detectTrunk, prepareReview, reviewReceipt } from "../src/doors/review.ts"
-import { gateReceipt, LENSES, runGate, shipConfigOf, gateFeatures, appendLedgerRow, appendRefusalRow, offSwitchDecision } from "../src/doors/review-gate.ts"
+import { detectTrunk, prepareReview, reviewReceipt, roundCapDecision } from "../src/doors/review.ts"
+import { gateReceipt, LENSES, runGate, shipConfigOf, gateFeatures, appendLedgerRow, appendRefusalRow, appendExtraRoundRow, offSwitchDecision } from "../src/doors/review-gate.ts"
 import { ghPrComment, q, resolveCaller, spawnSupervisor, supervisorBrief } from "../src/doors/ship-supervisor.ts"
 import { killLogPath, sweepZombies } from "../src/doors/watcher-sweep.ts"
 import { overruleComment, shipCheck, verdictsForBranch, verdictsForHead } from "../src/doors/ship.ts"
@@ -80,6 +80,10 @@ function parseDuration(raw) {
   const ms = Number(m[1]) * scale
   return Number.isFinite(ms) && ms > 0 ? ms : null
 }
+
+// WHO asked — the identity a ledger row names when a door records an
+// override (the ship door's receipt, the round cap's extra round)
+const callerId = () => (process.env.OPENCODE_SESSION_ID ? `opencode:${process.env.OPENCODE_SESSION_ID}` : process.env.USER ?? "unknown")
 
 /** @typedef {{ label: string, pane: string }} LivePane */
 
@@ -626,6 +630,15 @@ optional:
       If the door refuses because the killed run's Job still reads
       running (a SIGKILL leaves it that way): run "whl sweep" to
       orphan the dead run, then re-levy
+    - the loop is CAPPED: after [stop] max_rounds rejected rounds in a
+      row on a branch (default 2, read from the BASE commit) the next
+      levy is refused — overrule at the last judged head (whl ship
+      <repo> --pr <n> --overrule <file.json>), or ask the owner.
+      --force does NOT lift the cap (it is the off-switch's key);
+      --extra-round is the cap's own: ONE more hunting round, on record
+      — and only one. After that round rejects too, what remains is the
+      overrule door, or the owner raising max_rounds in the trunk's
+      review-gate.toml (a visible, versioned change)
     - reviewers never write the repo; tests are adopted by the fix
       commit (verdict.json adopt[] lists them)
 
@@ -645,7 +658,7 @@ optional:
     if (!positional) {
       console.error("usage: whitehartlane review <repo> [--base <ref>] [--head <ref>] [--model <provider/model>] [--title <s>] [--author <s>]")
       console.error("                               [--merge-cmd <cmd>] [--trace-dir <dir>] [--body-file <f>] [--out <dir>] [--gate-only]")
-      console.error("                               [--from <tool>:<sid> | --unattended] [--pr <n>] [--auto] [--roster <lenses>] [--force]")
+      console.error("                               [--from <tool>:<sid> | --unattended] [--pr <n>] [--auto] [--roster <lenses>] [--force] [--extra-round]")
       process.exitCode = 2
       return
     }
@@ -688,6 +701,36 @@ optional:
     if (args.includes("--force")) {
       console.log("review: --force — the commissioner overrides the project contract on record (auto = false noted in the ledger)")
       appendRefusalRow(resolve(positional), val("head") ?? "HEAD", "--force override — the commissioner levied over auto = false; the contract stands")
+    }
+    // THE ROUND CAP (the owner's ruling: two rounds are the hard
+    // boundary): a branch at [stop] max_rounds rejected rounds levies no
+    // new round. TWO LAWS, TWO KEYS — --force is the off-switch's and
+    // does NOT lift the cap; --extra-round is the cap's own: ONE more
+    // hunting round, on record. Ahead of the gate (no decision row may
+    // promise a levy the cap refuses), before anything is booked.
+    const capRepo = resolve(positional)
+    const capHead = val("head") ?? "HEAD"
+    const cap = roundCapDecision(capRepo, val("base") ?? detectTrunk(capRepo) ?? "master", capHead, { pr: val("pr") })
+    const extraRound = args.includes("--extra-round")
+    if (cap.capped && !(extraRound && cap.extra)) {
+      appendRefusalRow(capRepo, capHead, cap.ledger)
+      console.error(`review: ${cap.why}`)
+      process.exitCode = 2
+      return
+    }
+    if (cap.capped && !gateOnly) {
+      const round = cap.rejected + 1
+      console.log(`review: --extra-round — one more round past the cap, on record (round ${round} of max ${cap.max})`)
+      appendExtraRoundRow({
+        repo: capRepo,
+        head: capHead,
+        headSha: cap.headSha,
+        baseSha: cap.baseSha,
+        by: callerId(),
+        round,
+        max: cap.max,
+        why: `extra round — round ${round} levied over the round cap (${cap.rejected} of max ${cap.max} rejected round(s) on this branch, [stop] max_rounds)`,
+      })
     }
     // the gate runs FIRST (review-gate.ts): facts → one `jev run`
     // (four noul, one per lens) → roster + dropout audit + ledger row.
@@ -1182,7 +1225,7 @@ optional:
     }
     // the merged bytes ARE the judged bytes (the momentum-200 class,
     // overrule arm): a verdict about old shas must not bless a moved head
-    const by = sVal("by") ?? (process.env.OPENCODE_SESSION_ID ? `opencode:${process.env.OPENCODE_SESSION_ID}` : process.env.USER ?? "unknown")
+    const by = sVal("by") ?? callerId()
     const pr = sVal("pr")
     // NEVER STALE BYTES AT THE MERGE BOUNDARY (momentum-500, principles-16,
     // tests-10011): the verdict judged one sha; `gh pr merge <n>` merges
