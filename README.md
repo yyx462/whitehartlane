@@ -1,14 +1,12 @@
-# WhiteHartLane (`whl` v2)
+# WhiteHartLane (`whl`)
 
 **Slim multi-agent wrapper for coding agent teams (~2,000 LOC).**
 
 WhiteHartLane connects independent coding agents (OpenCode, Claude Code, Codex, Gemini, Pi, Grok) through a **Shared Local Blackboard** (SQLite + FTS5) and **MCP** (`whl mcp`), running workers via **ACP** (`@agentclientprotocol/sdk`, with a thin `hc` fallback), isolated **`gwt` worktrees**, deterministic **`jev`** permission gates, and **`notify`** Decision Gates.
 
-> Looking for v1 (pane-scraping supervisor, web UI, legacy rails)? It is preserved at git tag **`v1.0.0`**.
-
 ---
 
-## Architecture (Plan B — Shared Local Blackboard, Zero Middleman LLM)
+## Architecture — Shared Local Blackboard
 
 ```mermaid
 flowchart LR
