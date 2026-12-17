@@ -9,7 +9,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 
-test("whl mcp exposes all 9 tools cleanly over real stdio transport", async () => {
+test("whl mcp exposes all 11 tools cleanly over real stdio transport", async () => {
   const whlHome = mkdtempSync(join(tmpdir(), "whl-mcp-stdio-"))
   const teamsDir = resolve(rootDir, "teams")
   const transport = new StdioClientTransport({
@@ -34,6 +34,8 @@ test("whl mcp exposes all 9 tools cleanly over real stdio transport", async () =
       "team_expose",
       "team_list",
       "team_poll",
+      "worktree_diff",
+      "worktree_reap",
     ])
     const res = await client.callTool({ name: "team_list", arguments: {} })
     const parsed = JSON.parse((res.content as Array<{ text?: string }>)[0]?.text ?? "{}")

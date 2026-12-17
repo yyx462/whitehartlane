@@ -8,6 +8,7 @@ import { runPrReview } from "../src/review.ts"
 import { runSpur } from "../src/spur.ts"
 import { openStore, type EffortLevel } from "../src/store.ts"
 import { syncStaticTeams } from "../src/teams.ts"
+import { diffWorktree, reapAllWorktrees, reapWorktree } from "../src/worktree.ts"
 
 const VERSION = "2.0.0-alpha.1"
 
@@ -23,6 +24,8 @@ function usage(): string {
     "  whl consult <team> <question> [--skip-cache]",
     "  whl spur <file> [--repo <dir>] [--model <m>] [--effort low|medium|high] [--max-rounds N] [--slots N]",
     "  whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--model <m>] [--effort low|medium|high|auto] [--max-rounds N]",
+    "  whl diff <id> [--stat] [--base <ref>]    Show worktree diff for a run or message",
+    "  whl reap [<id> | --all] [--force]        Remove finished whl worktree(s)",
     "  whl knowledge search <query> [--repo <dir>]",
     "  whl knowledge add --topic <t> --repo <r> --body <b>",
     "  whl --version | -v",
@@ -165,6 +168,25 @@ async function main() {
       })
       console.log(JSON.stringify(res, null, 2))
       if (!res.ok || res.verdict !== "accept") process.exitCode = 1
+      return
+    }
+    if (cmd === "diff") {
+      const [, id, ...rest] = args
+      if (!id) { console.error("Usage: whl diff <id> [--stat] [--base <ref>]"); process.exitCode = 2; return }
+      const res = diffWorktree(store, id, { statOnly: rest.includes("--stat"), base: takeOpt(rest, "--base") })
+      console.log(JSON.stringify(res, null, 2))
+      if (!res.ok) process.exitCode = 1
+      return
+    }
+    if (cmd === "reap") {
+      const rest = args.slice(1)
+      const force = rest.includes("--force")
+      const all = rest.includes("--all")
+      const id = rest.find((a) => !a.startsWith("--"))
+      if (!all && !id) { console.error("Usage: whl reap [<id> | --all] [--force]"); process.exitCode = 2; return }
+      const res = all ? reapAllWorktrees(store, { force }) : reapWorktree(store, id!, { force })
+      console.log(JSON.stringify(res, null, 2))
+      if (!res.ok) process.exitCode = 1
       return
     }
     console.error(`Unknown command: ${cmd}\n\n${usage()}`)

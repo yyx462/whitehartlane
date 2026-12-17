@@ -7,6 +7,7 @@ import { dispatchTask, type DispatchDeps } from "./dispatcher.ts"
 import { runPrReview, type ReviewDeps } from "./review.ts"
 import { runSpur, type SpurDeps, type SpurSpec } from "./spur.ts"
 import type { Store } from "./store.ts"
+import { diffWorktree, reapAllWorktrees, reapWorktree } from "./worktree.ts"
 
 function jsonText(data: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] }
@@ -183,6 +184,36 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
       },
     },
     async (args) => jsonText(await runPrReview(store, args, deps)),
+  )
+
+  server.registerTool(
+    "worktree_diff",
+    {
+      description: "Inspect git diff stat/patch and untracked files for a whl run or message worktree.",
+      inputSchema: {
+        id: z.string().min(1),
+        stat_only: z.boolean().optional(),
+        base: z.string().optional(),
+      },
+    },
+    async ({ id, stat_only, base }) => jsonText(diffWorktree(store, id, { statOnly: stat_only, base })),
+  )
+
+  server.registerTool(
+    "worktree_reap",
+    {
+      description: "Remove a finished whl worktree (by run/message id) or all finished worktrees (all=true).",
+      inputSchema: {
+        id: z.string().optional(),
+        all: z.boolean().optional(),
+        force: z.boolean().optional(),
+      },
+    },
+    async ({ id, all, force }) => {
+      if (all) return jsonText(reapAllWorktrees(store, { force }))
+      if (!id) return jsonText({ ok: false, error: "Provide id or all=true" })
+      return jsonText(reapWorktree(store, id, { force }))
+    },
   )
 
   return server

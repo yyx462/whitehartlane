@@ -72,7 +72,7 @@ cp teams/*.toml ~/.config/whl/teams/
 
 ---
 
-## MCP Tools (9 tools via `whl mcp`)
+## MCP Tools (11 tools via `whl mcp`)
 
 | Tool | Purpose |
 | --- | --- |
@@ -85,6 +85,8 @@ cp teams/*.toml ~/.config/whl/teams/
 | `knowledge_search` | Search shared knowledge notes across sessions |
 | `spur_run` | Run a declarative 4-topology Spur workflow (`gate`, `solo`, `parallel`, `exchange`) |
 | `pr_review` | Run smart, cheap configurable pre-merge PR review (`effort`, `model`, `fallback_models`, `max_rounds`) |
+| `worktree_diff` | Inspect git diff stat/patch and untracked files for a run or message worktree |
+| `worktree_reap` | Remove a finished worktree by id or all finished worktrees (`all = true`) |
 
 ## CLI Doors
 
@@ -95,6 +97,8 @@ whl ask <team> "<goal>" [--repo <dir>] [--mode readonly|worktree] [--file <p>...
 whl consult <team> "<question>" [--skip-cache]
 whl spur <file.toml> [--repo <dir>] [--model <m>] [--effort low|medium|high] [--max-rounds N] [--slots N]
 whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--model <m>] [--effort low|medium|high|auto] [--max-rounds N]
+whl diff <id> [--stat] [--base <ref>]    # Inspect worktree diff for a run or message
+whl reap [<id> | --all] [--force]        # Remove finished whl worktree(s)
 whl status [id]                          # Show recent messages/runs or one detail
 whl knowledge search "<query>" [--repo <dir>]
 whl knowledge add --topic <t> --repo <r> --body <b>
