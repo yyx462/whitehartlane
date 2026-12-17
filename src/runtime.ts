@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process"
+import { join } from "node:path"
 import { Readable, Writable } from "node:stream"
 import * as acp from "@agentclientprotocol/sdk"
 import { evaluatePermission, pickAcpOptionId, type PermissionOp } from "./permissions.ts"
@@ -201,14 +202,16 @@ export const acpRuntime: AgentRuntime = {
   },
 }
 
-function defaultHcRunner(args: string[]): string {
-  const bin = process.env.HC_BIN || (process.env.HOME ? "/Users/sagebot/.local/bin/hc" : "hc")
-  return execFileSync(bin, args, { encoding: "utf8", timeout: 30_000 })
+function createDefaultHcRunner(timeoutMs: number): (args: string[]) => string {
+  const bin = process.env.HC_BIN || (process.env.HOME ? join(process.env.HOME, ".local", "bin", "hc") : "hc")
+  return (args: string[]) => execFileSync(bin, args, { encoding: "utf8", timeout: timeoutMs })
 }
 
 export const hcRuntime: AgentRuntime = {
   async start(opts: StartSessionOpts): Promise<LiveSession> {
-    const run = opts.hcRunner ?? defaultHcRunner
+    const deadlineMs = opts.deadlineMs ?? 600_000
+    const timeoutSec = Math.max(1, Math.ceil(deadlineMs / 1000))
+    const run = opts.hcRunner ?? createDefaultHcRunner(deadlineMs + 10_000)
     const argv = [opts.agent]
     if (opts.model && opts.agent === "pi") {
       const [provider, id] = opts.model.split("/")
@@ -224,13 +227,19 @@ export const hcRuntime: AgentRuntime = {
     }
     if (!tid) throw new Error("hc run returned empty terminal id")
 
+    try {
+      run(["wait", tid, "--timeout", String(Math.min(timeoutSec, 60))])
+    } catch (err) {
+      try { run(["kill", tid]) } catch {}
+      throw err
+    }
+
     return {
       sessionId: tid,
       sessionMode: "new",
       async prompt(text: string): Promise<PromptResult> {
-        run(["send", tid, text])
-        run(["wait", tid, "--idle"])
-        const out = run(["get", tid, "--json"])
+        run(["send", "--wait", "--timeout", String(timeoutSec), tid, text])
+        const out = run(["read", "--lines", "100", tid])
         opts.onEvent?.("hc_turn", { tid })
         return { text: out.trim(), stopReason: "end_turn" }
       },
