@@ -1,6 +1,39 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { hcRuntime } from "../src/runtime.ts"
+import { createRuntime, hcRuntime } from "../src/runtime.ts"
+
+test("createRuntime selects hcRuntime when show or keep is set", () => {
+  assert.equal(createRuntime({ agent: "opencode", show: true }), hcRuntime)
+  assert.equal(createRuntime({ agent: "opencode", keep: true }), hcRuntime)
+})
+
+test("hcRuntime leaves child terminal open on stop when keep is true", async () => {
+  const calls: string[][] = []
+
+  const sess = await hcRuntime.start({
+    agent: "opencode",
+    cwd: "/tmp/demo",
+    mode: "readonly",
+    allowedRoots: [],
+    brief: "keep open test",
+    show: true,
+    keep: true,
+    hcRunner: (args) => {
+      calls.push(args)
+      if (args[0] === "run") return JSON.stringify({ id: "t9k" })
+      if (args[0] === "read") return "PONG\n"
+      return ""
+    },
+  })
+
+  await sess.prompt("Ping")
+  await sess.stop()
+
+  assert.equal(
+    calls.some((c) => c[0] === "kill"),
+    false,
+  )
+})
 
 test("hcRuntime waits for readiness, sends with --wait, reads screen, and kills on stop", async () => {
   const calls: string[][] = []

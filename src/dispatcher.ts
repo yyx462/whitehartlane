@@ -21,6 +21,7 @@ export type DispatchRequest = {
   hop_count?: number
   wait?: boolean
   show?: boolean
+  keep?: boolean
   resume_session_id?: string
 }
 
@@ -36,7 +37,7 @@ export type DispatchResult = {
 }
 
 export type DispatchDeps = {
-  runtimeFactory?: (opts: Pick<StartSessionOpts, "agent" | "show">) => AgentRuntime
+  runtimeFactory?: (opts: Pick<StartSessionOpts, "agent" | "show" | "keep">) => AgentRuntime
   worktreeFactory?: (repo: string, runId: string) => WorktreeAllocation
   jevRunner?: (prompt: string) => "allow" | "deny" | null
   notify?: NotifyFn
@@ -132,7 +133,7 @@ export async function dispatchTask(store: Store, req: DispatchRequest, deps: Dis
   })
 
   const brief = buildWorkerPrompt({ ...req, mode }, team)
-  const runtime = (deps.runtimeFactory ?? createRuntime)({ agent: team.agent, show: req.show })
+  const runtime = (deps.runtimeFactory ?? createRuntime)({ agent: team.agent, show: req.show, keep: req.keep })
 
   const execute = async (): Promise<DispatchResult> => {
     let session: Awaited<ReturnType<AgentRuntime["start"]>> | undefined
@@ -146,6 +147,7 @@ export async function dispatchTask(store: Store, req: DispatchRequest, deps: Dis
         brief,
         resumeSessionId: req.resume_session_id,
         show: req.show,
+        keep: req.keep,
         command: team.command,
         jevRunner: deps.jevRunner,
         onEvent: (kind, payload) => store.appendEvent(runId, kind, payload),

@@ -73,6 +73,7 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
         wait: z.boolean().optional(),
         hop_count: z.number().int().min(1).optional(),
         show: z.boolean().optional(),
+        keep: z.boolean().optional(),
       },
     },
     async (args) => {

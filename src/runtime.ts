@@ -15,6 +15,7 @@ export type StartSessionOpts = {
   resumeSessionId?: string
   forkSessionId?: string
   show?: boolean
+  keep?: boolean
   command?: string[]
   deadlineMs?: number
   onEvent?: (kind: string, payload: unknown) => void
@@ -244,13 +245,14 @@ export const hcRuntime: AgentRuntime = {
         return { text: out.trim(), stopReason: "end_turn" }
       },
       async stop() {
+        if (opts.keep) return
         try { run(["kill", tid]) } catch {}
       },
     }
   },
 }
 
-export function createRuntime(opts: Pick<StartSessionOpts, "agent" | "show">): AgentRuntime {
-  if (opts.show || opts.agent === "pi" || opts.agent === "grok") return hcRuntime
+export function createRuntime(opts: Pick<StartSessionOpts, "agent" | "show" | "keep">): AgentRuntime {
+  if (opts.show || opts.keep || opts.agent === "pi" || opts.agent === "grok") return hcRuntime
   return acpRuntime
 }
