@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { createWhlMcpServer } from "../src/mcp.ts"
-import { acpRuntime } from "../src/runtime.ts"
+import { acpRuntime, type StartSessionOpts } from "../src/runtime.ts"
 import { openStore } from "../src/store.ts"
 
 const fakeAgentPath = resolve(dirname(fileURLToPath(import.meta.url)), "fake-acp-agent.mjs")
@@ -109,5 +109,114 @@ test("MCP server + dispatcher handles team_expose, team_list, team_ask sync/asyn
     await server.close().catch(() => {})
     store.close()
     rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test("MCP team_ask wires cwd and model overrides across readonly and worktree modes", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-mcp-repo-"))
+  const altCwd = mkdtempSync(join(tmpdir(), "whl-mcp-cwd-"))
+  const wtCwd = mkdtempSync(join(tmpdir(), "whl-mcp-wt-"))
+  const store = openStore(":memory:")
+  store.upsertTeam({
+    name: "review-team",
+    kind: "static",
+    description: "Review team with default model",
+    agent: "opencode",
+    model: "zhipuai-coding-plan/glm-5.4",
+    skills: [],
+    roots: [],
+    mode: "readonly",
+    accepts_followup: false,
+  })
+
+  const started: StartSessionOpts[] = []
+  let worktreeCalls = 0
+  const server = createWhlMcpServer(store, {
+    runtimeFactory: () => ({
+      async start(opts) {
+        started.push(opts)
+        return {
+          sessionId: `ses-${started.length}`,
+          sessionMode: "new",
+          async prompt() {
+            return { text: `ok:${opts.cwd}:${opts.model ?? "none"}`, stopReason: "end_turn" }
+          },
+          async stop() {},
+        }
+      },
+    }),
+    worktreeFactory: (_r, runId) => {
+      worktreeCalls++
+      return { cwd: wtCwd, branch: `whl-${runId}` }
+    },
+  })
+  const [clientTx, serverTx] = InMemoryTransport.createLinkedPair()
+  const client = new Client({ name: "test-client", version: "1.0.0" })
+
+  try {
+    await Promise.all([server.connect(serverTx), client.connect(clientTx)])
+
+    // 1. Default readonly: uses repo as cwd and team.model
+    const res1 = parseToolJson(await client.callTool({
+      name: "team_ask",
+      arguments: { to: "review-team", goal: "Default check", repo },
+    }))
+    assert.equal(res1.ok, true)
+    assert.equal(started[0].cwd, resolve(repo))
+    assert.equal(started[0].model, "zhipuai-coding-plan/glm-5.4")
+    assert.equal(store.getRun(res1.runId)?.cwd, resolve(repo))
+
+    // 2. Readonly with explicit cwd + model override (including show/Orca mode)
+    const res2 = parseToolJson(await client.callTool({
+      name: "team_ask",
+      arguments: {
+        to: "review-team",
+        goal: "Override check",
+        repo,
+        cwd: altCwd,
+        model: "zhipuai-coding-plan/glm-5.3-flash",
+        show: true,
+      },
+    }))
+    assert.equal(res2.ok, true)
+    assert.equal(started[1].cwd, resolve(altCwd))
+    assert.equal(started[1].model, "zhipuai-coding-plan/glm-5.3-flash")
+    assert.equal(started[1].show, true)
+    assert.equal(store.getRun(res2.runId)?.cwd, resolve(altCwd))
+
+    // 3. Worktree mode without cwd: allocates worktree
+    const res3 = parseToolJson(await client.callTool({
+      name: "team_ask",
+      arguments: { to: "review-team", goal: "WT default", repo, mode: "worktree" },
+    }))
+    assert.equal(res3.ok, true)
+    assert.equal(worktreeCalls, 1)
+    assert.equal(started[2].cwd, wtCwd)
+    assert.equal(res3.worktree, wtCwd)
+
+    // 4. Worktree mode with explicit cwd: uses explicit cwd and skips worktree allocation
+    const res4 = parseToolJson(await client.callTool({
+      name: "team_ask",
+      arguments: {
+        to: "review-team",
+        goal: "WT explicit cwd",
+        repo,
+        cwd: altCwd,
+        model: "minimax-cn-coding-plan/MiniMax-M4",
+        mode: "worktree",
+      },
+    }))
+    assert.equal(res4.ok, true)
+    assert.equal(worktreeCalls, 1)
+    assert.equal(started[3].cwd, resolve(altCwd))
+    assert.equal(started[3].model, "minimax-cn-coding-plan/MiniMax-M4")
+    assert.equal(res4.worktree, undefined)
+  } finally {
+    await client.close().catch(() => {})
+    await server.close().catch(() => {})
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+    rmSync(altCwd, { recursive: true, force: true })
+    rmSync(wtCwd, { recursive: true, force: true })
   }
 })

@@ -13,6 +13,8 @@ export type DispatchRequest = {
   parent_id?: string
   goal: string
   repo: string
+  cwd?: string
+  model?: string
   branch?: string
   mode?: RunMode
   files?: string[]
@@ -21,6 +23,7 @@ export type DispatchRequest = {
   hop_count?: number
   wait?: boolean
   show?: boolean
+  keep?: boolean
   resume_session_id?: string
 }
 
@@ -36,7 +39,7 @@ export type DispatchResult = {
 }
 
 export type DispatchDeps = {
-  runtimeFactory?: (opts: Pick<StartSessionOpts, "agent" | "show">) => AgentRuntime
+  runtimeFactory?: (opts: Pick<StartSessionOpts, "agent" | "show" | "keep">) => AgentRuntime
   worktreeFactory?: (repo: string, runId: string) => WorktreeAllocation
   jevRunner?: (prompt: string) => "allow" | "deny" | null
   notify?: NotifyFn
@@ -46,7 +49,7 @@ export function buildWorkerPrompt(req: DispatchRequest, team: TeamRecord): strin
   const parts: string[] = []
   if (team.skills.length) parts.push(team.skills.join(" "))
   parts.push(`## Goal\n${req.goal}`)
-  parts.push(`## Scope\nrepo: ${req.repo}\nmode: ${req.mode ?? team.mode}${req.branch ? `\nbranch: ${req.branch}` : ""}`)
+  parts.push(`## Scope\nrepo: ${req.repo}${req.cwd ? `\ncwd: ${resolve(req.cwd)}` : ""}\nmode: ${req.mode ?? team.mode}${req.branch ? `\nbranch: ${req.branch}` : ""}`)
   if (req.files?.length) parts.push(`## Files\n${req.files.map((f) => `- ${f}`).join("\n")}`)
   if (req.constraints?.length) parts.push(`## Constraints\n${req.constraints.map((c) => `- ${c}`).join("\n")}`)
   if (req.expected_output) parts.push(`## Expected Output\n${req.expected_output}`)
@@ -107,11 +110,11 @@ export async function dispatchTask(store: Store, req: DispatchRequest, deps: Dis
     run_id: runId,
   })
 
-  let cwd = resolve(req.repo)
+  let cwd = resolve(req.cwd ?? req.repo)
   let worktree: string | undefined
   let resultBranch: string | undefined
 
-  if (mode === "worktree") {
+  if (mode === "worktree" && !req.cwd) {
     const alloc = (deps.worktreeFactory ?? allocateWorktree)(req.repo, runId)
     cwd = alloc.cwd
     if (alloc.branch) {
@@ -132,7 +135,7 @@ export async function dispatchTask(store: Store, req: DispatchRequest, deps: Dis
   })
 
   const brief = buildWorkerPrompt({ ...req, mode }, team)
-  const runtime = (deps.runtimeFactory ?? createRuntime)({ agent: team.agent, show: req.show })
+  const runtime = (deps.runtimeFactory ?? createRuntime)({ agent: team.agent, show: req.show, keep: req.keep })
 
   const execute = async (): Promise<DispatchResult> => {
     let session: Awaited<ReturnType<AgentRuntime["start"]>> | undefined
@@ -140,12 +143,13 @@ export async function dispatchTask(store: Store, req: DispatchRequest, deps: Dis
       session = await runtime.start({
         agent: team.agent,
         cwd,
-        model: team.model,
+        model: req.model ?? team.model,
         mode,
         allowedRoots: team.roots,
         brief,
         resumeSessionId: req.resume_session_id,
         show: req.show,
+        keep: req.keep,
         command: team.command,
         jevRunner: deps.jevRunner,
         onEvent: (kind, payload) => store.appendEvent(runId, kind, payload),
