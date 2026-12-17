@@ -2,7 +2,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process"
 import { join } from "node:path"
 import { Readable, Writable } from "node:stream"
 import * as acp from "@agentclientprotocol/sdk"
-import { evaluatePermission, pickAcpOptionId, type PermissionOp } from "./permissions.ts"
+import { evaluatePermission, normalizeTargetPath, pickAcpOptionId, type PermissionOp } from "./permissions.ts"
 import type { RunMode } from "./store.ts"
 
 export type StartSessionOpts = {
@@ -208,16 +208,60 @@ function createDefaultHcRunner(timeoutMs: number): (args: string[]) => string {
   return (args: string[]) => execFileSync(bin, args, { encoding: "utf8", timeout: timeoutMs })
 }
 
+export function buildOpencodeConfig(
+  opts: Pick<StartSessionOpts, "cwd" | "model" | "mode" | "allowedRoots">,
+): Record<string, unknown> {
+  const permission: Record<string, unknown> = {}
+  if (opts.mode === "readonly") {
+    permission.edit = "deny"
+  }
+  const externalDir: Record<string, "allow" | "deny"> = { "*": "deny" }
+  for (const root of [opts.cwd, ...opts.allowedRoots]) {
+    const normalized = normalizeTargetPath(root, opts.cwd)
+    const glob = normalized === "/" ? "/**" : `${normalized.replace(/\/+$/, "")}/**`
+    externalDir[glob] = "allow"
+  }
+  permission.external_directory = externalDir
+
+  const config: Record<string, unknown> = { permission }
+  if (opts.model) config.model = opts.model
+  return config
+}
+
+export function buildHcArgv(
+  opts: Pick<StartSessionOpts, "agent" | "cwd" | "model" | "mode" | "allowedRoots" | "command">,
+): string[] {
+  if (opts.agent === "custom" && opts.command?.length) {
+    return [...opts.command]
+  }
+  if (opts.agent === "opencode") {
+    const config = buildOpencodeConfig(opts)
+    return ["env", `OPENCODE_CONFIG_CONTENT=${JSON.stringify(config)}`, "opencode", "--standalone"]
+  }
+  if (opts.agent === "pi") {
+    const argv = ["pi"]
+    if (opts.model) {
+      const slash = opts.model.indexOf("/")
+      if (slash > 0 && slash < opts.model.length - 1) {
+        argv.push("--provider", opts.model.slice(0, slash), "--model", opts.model.slice(slash + 1))
+      } else {
+        argv.push("--model", opts.model)
+      }
+    }
+    return argv
+  }
+  if (opts.agent === "claude" || opts.agent === "codex" || opts.agent === "gemini") {
+    return opts.model ? [opts.agent, "--model", opts.model] : [opts.agent]
+  }
+  return [opts.agent]
+}
+
 export const hcRuntime: AgentRuntime = {
   async start(opts: StartSessionOpts): Promise<LiveSession> {
     const deadlineMs = opts.deadlineMs ?? 600_000
     const timeoutSec = Math.max(1, Math.ceil(deadlineMs / 1000))
     const run = opts.hcRunner ?? createDefaultHcRunner(deadlineMs + 10_000)
-    const argv = [opts.agent]
-    if (opts.model && opts.agent === "pi") {
-      const [provider, id] = opts.model.split("/")
-      if (provider && id) argv.push("--provider", provider, "--model", id)
-    }
+    const argv = buildHcArgv(opts)
     const raw = run(["run", "--bg", "--json", "--cwd", opts.cwd, "--", ...argv])
     let tid = ""
     try {

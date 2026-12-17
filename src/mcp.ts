@@ -66,6 +66,8 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
         to: z.string().min(1),
         goal: z.string().min(1),
         repo: z.string().min(1),
+        cwd: z.string().optional(),
+        model: z.string().optional(),
         mode: z.enum(["readonly", "worktree"]).optional(),
         files: z.array(z.string()).optional(),
         constraints: z.array(z.string()).optional(),

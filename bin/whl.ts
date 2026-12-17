@@ -19,7 +19,7 @@ function usage(): string {
     "Usage:",
     "  whl mcp                                  Start stdio MCP server",
     "  whl teams                                Sync and list static + live teams",
-    "  whl ask <team> <goal> [--repo <dir>] [--mode readonly|worktree] [--file <p>...] [--show] [--keep] [--async]",
+    "  whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--model <m>] [--mode readonly|worktree] [--file <p>...] [--show] [--keep] [--async]",
     "  whl status [id]                          Show recent messages/runs or one message detail",
     "  whl consult <team> <question> [--skip-cache]",
     "  whl spur <file> [--repo <dir>] [--model <m>] [--effort low|medium|high] [--max-rounds N] [--slots N]",
@@ -79,14 +79,17 @@ async function main() {
     if (cmd === "ask") {
       const [, to, goal, ...rest] = args
       if (!to || !goal) {
-        console.error("Usage: whl ask <team> <goal> [--repo <dir>] [--mode readonly|worktree] [--file <p>...] [--show] [--keep] [--async]")
+        console.error("Usage: whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--model <m>] [--mode readonly|worktree] [--file <p>...] [--show] [--keep] [--async]")
         process.exitCode = 2
         return
       }
+      const cwdOpt = takeOpt(rest, "--cwd")
       const res = await dispatchTask(store, {
         to,
         goal,
         repo: resolve(takeOpt(rest, "--repo") ?? process.cwd()),
+        cwd: cwdOpt ? resolve(cwdOpt) : undefined,
+        model: takeOpt(rest, "--model"),
         mode: takeOpt(rest, "--mode") as "readonly" | "worktree" | undefined,
         files: takeMulti(rest, "--file"),
         show: rest.includes("--show"),
