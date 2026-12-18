@@ -48,12 +48,12 @@ function takeMulti(args: string[], flag: string): string[] {
 async function main() {
   const args = process.argv.slice(2)
   const cmd = args[0]
-  if (!cmd || cmd === "--help" || cmd === "-h") {
-    console.log(usage())
-    return
-  }
   if (cmd === "--version" || cmd === "-v") {
     console.log(VERSION)
+    return
+  }
+  if (!cmd || args.includes("--help") || args.includes("-h")) {
+    console.log(usage())
     return
   }
 
