@@ -37,9 +37,9 @@ thinking = ["opus", "sonnet"]
 simple = ["haiku", "sonnet"]
 
 [agents.grok]
-# ids taken from the xai catalog; `grok` takes -m <MODEL> but prints no catalog of its own [unverified]
-thinking = ["grok-4.7", "grok-4.6"]
-simple = ["grok-4.3"]
+# `grok models` lists what this login may use; on the machine this seed was written that was grok-4.7 alone
+thinking = ["grok-4.7"]
+simple = ["grok-4.7"]
 
 [agents.custom]
 # applied over ACP only; with --show / --keep a custom command runs exactly as written
