@@ -250,7 +250,6 @@ test("exchange parses markdown/case TO:/STOP:, avoids turn-0 brief doubling, and
     const res = await runSpur(store, {
       name: "ex-3",
       agent: "opencode",
-      fallback_models: [],
       effort: "medium",
       max_rounds: 2,
       slots: 3,
@@ -277,7 +276,6 @@ test("exchange parses markdown/case TO:/STOP:, avoids turn-0 brief doubling, and
     const stallRes = await runSpur(store, {
       name: "ex-stall",
       agent: "opencode",
-      fallback_models: [],
       effort: "medium",
       max_rounds: 1,
       slots: 2,
