@@ -165,7 +165,18 @@ export const acpRuntime: AgentRuntime = {
         sessionMode = "new"
       }
       if (opts.model) {
-        await conn.unstable_setSessionModel({ sessionId, modelId: opts.model }).catch(() => {})
+        const isNotFound = (e: unknown) =>
+          (e as { code?: number })?.code === -32601 || /method not found/i.test(e instanceof Error ? e.message : String((e as { message?: string })?.message ?? e))
+        try {
+          await conn.setSessionConfigOption({ sessionId, configId: "model", value: opts.model })
+        } catch (err) {
+          if (!isNotFound(err)) throw err
+          try {
+            await conn.unstable_setSessionModel({ sessionId, modelId: opts.model })
+          } catch (err2) {
+            if (!isNotFound(err2)) throw err2
+          }
+        }
       }
 
       return {

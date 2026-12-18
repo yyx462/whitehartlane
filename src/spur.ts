@@ -156,6 +156,36 @@ async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise
   return results
 }
 
+function parseExchangeDirective(
+  reply: string,
+  memberNames: string[],
+  allowStop: boolean,
+): { kind: "stop"; body: string } | { kind: "to"; target: string; body: string } | null {
+  const cleaned = reply.replace(/```[\s\S]*?```/g, "")
+  const lines = cleaned.split(/\r?\n/)
+  const byLower = new Map(memberNames.map((n) => [n.toLowerCase(), n]))
+  let stopBody: string | null = null
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const trimmed = lines[i].replace(/^\s*(?:[-*>]+\s*)?(?:\*\*|__|`)?/, "")
+    const stopM = /^STOP:(?:\*\*|__|`)?\s*([\s\S]*)/i.exec(trimmed)
+    if (stopM) {
+      const rest = [stopM[1], ...lines.slice(i + 1)].join("\n").trim()
+      if (allowStop) return { kind: "stop", body: rest }
+      if (stopBody === null) stopBody = rest
+      continue
+    }
+    const toM = /^TO:([a-z0-9_-]+):(?:\*\*|__|`)?\s*([\s\S]*)/i.exec(trimmed)
+    if (toM) {
+      const resolved = byLower.get(toM[1].toLowerCase())
+      if (resolved) {
+        const rest = [toM[2], ...lines.slice(i + 1)].join("\n").trim()
+        return { kind: "to", target: resolved, body: rest }
+      }
+    }
+  }
+  return stopBody !== null ? { kind: "stop", body: stopBody } : null
+}
+
 export async function runSpur(
   store: Store,
   specOrPath: SpurSpec | string,
@@ -273,17 +303,19 @@ export async function runSpur(
           const started = new Set<string>()
           const transcript: string[] = []
           const maxTurns = stage.max_turns ?? 8
+          let stopped = false
           for (let turn = 0; turn < maxTurns; turn++) {
             const sess = sessions.get(speaker.name)!
-            const promptText = started.has(speaker.name)
+            const promptText = started.has(speaker.name) || turn === 0
               ? incoming
               : `${stage.preamble ? `${stage.preamble}\n\n` : ""}${speaker.brief}\n\n-----\n${incoming}`
             started.add(speaker.name)
             const reply = (await sess.prompt(promptText)).text
             transcript.push(`[${speaker.name}] ${reply}`)
             allOutputs[`${stage.id}.${speaker.name}`] = reply
-            const stopMatch = /(?:^|\n)STOP:\s*([\s\S]*)/i.exec(reply)
-            if (stopMatch) {
+            const directive = parseExchangeDirective(reply, stage.members.map((m) => m.name), Boolean(speaker.initiates))
+            if (directive?.kind === "stop") {
+              stopped = true
               const outPath = join(runDir, `${stage.id}-exchange.txt`)
               writeFileSync(outPath, transcript.join("\n\n"), "utf8")
               if (stage.check) {
@@ -300,12 +332,18 @@ export async function runSpur(
               }
               break
             }
-            const toMatch = /(?:^|\n)TO:([a-z0-9_-]+):\s*([\s\S]*)/i.exec(reply)
-            const nextName = toMatch?.[1] && sessions.has(toMatch[1])
-              ? toMatch[1]
+            const nextName = directive?.kind === "to"
+              ? directive.target
               : stage.members.find((m) => m.name !== speaker.name)!.name
             speaker = stage.members.find((m) => m.name === nextName)!
-            incoming = toMatch?.[2]?.trim() || reply
+            incoming = directive?.kind === "to" && directive.body ? directive.body : reply
+          }
+          if (!stopped) {
+            const outPath = join(runDir, `${stage.id}-exchange.txt`)
+            writeFileSync(outPath, transcript.join("\n\n"), "utf8")
+            const reason = `exchange "${stage.id}" reached max_turns (${maxTurns}) without STOP:`
+            stageResults.push({ id: stage.id, topology: "exchange", ok: false, outputs: { transcript: transcript.join("\n\n") }, reason })
+            throw new Error(reason)
           }
           stageResults.push({ id: stage.id, topology: "exchange", ok: true, outputs: { transcript: transcript.join("\n\n") } })
         } finally {
