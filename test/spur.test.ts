@@ -65,6 +65,32 @@ test("spur parses TOML strictly, runs all 4 topologies, scales by effort, and re
   }
 })
 
+test("parallel lenses that keep streaming past the deadline are not cut (r-40cb1d3b)", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-spur-watchdog-"))
+  const store = openStore(":memory:")
+  try {
+    // Both lenses stream a thought chunk every 40 ms for 1.5x the 1 s deadline: the shape of every timed-out
+    // review, where one fixed wall-clock timer cancelled two working lenses and failed the whole stage.
+    const res = await runSpur(store, {
+      name: "lenses", agent: "custom", command: ["node", fakeAgentPath], fallback_models: [], effort: "medium",
+      max_rounds: 1, slots: 3, deadline_s: 1, mode: "readonly", roots: [],
+      stages: [{
+        id: "lenses", topology: "parallel",
+        units: [
+          { id: "correctness", brief: "[TEST_STREAM:1500:40] lens" },
+          { id: "tests", brief: "[TEST_STREAM:1500:40] lens" },
+        ],
+      }],
+    }, { repo }, { runtimeFactory: () => acpRuntime })
+    assert.equal(res.ok, true, res.reason)
+    assert.deepEqual(res.outputs, { "lenses.correctness": "streamed", "lenses.tests": "streamed" })
+    assert.ok(!store.listEvents(res.runId).some((e) => e.kind === "error"))
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
 test("spur model fallback ladder switches on runtime start failure", async () => {
   const repo = mkdtempSync(join(tmpdir(), "whl-spur-fb-"))
   const store = openStore(":memory:")

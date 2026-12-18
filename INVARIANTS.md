@@ -38,3 +38,17 @@ bug that escapes review adds an entry — that is the compounding trick
   blocks on opinion fights Greptile's 79%-nits failure. A finding an
   earlier round proved stays a fact until its own repro passes on
   HEAD twice (carried); one whose repro cannot run is not a pass.
+- **INV-9 A timeout fires on silence, never on work.** An ACP prompt
+  watchdog cuts a worker only after a full silence budget with no agent
+  update (the budget re-arms on every update) or at the named hard cap
+  (4x the budget); a fixed wall-clock timer that cancels a streaming
+  worker is a finding. Areas: `src/runtime.ts` prompt watchdog ↔ the
+  `deadline_s` budgets in `review.ts`/`spur.ts` and the task default in
+  `dispatcher.ts`. Test: a fake agent streaming past the deadline
+  finishes, a silent one is cut, one that never falls silent stops at
+  the cap, and two parallel streaming lenses do not fail their stage
+  (the r-40cb1d3b escape — a 360 s timer cancelled both lenses
+  mid-stream on `merge-pre-suffix` and the review was lost. Working
+  agents also sit silent for a 62 s tool call (r-43c6de74) or a 120 s
+  provider stall that opencode retries (r-49b5c835), so the silence
+  budget stays in whole hundreds of seconds — never a tighter knob).

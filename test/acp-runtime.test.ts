@@ -8,6 +8,32 @@ import { acpRuntime, type LiveSession } from "../src/runtime.ts"
 
 const fakeAgentPath = resolve(dirname(fileURLToPath(import.meta.url)), "fake-acp-agent.mjs")
 
+test("acp prompt deadline is a silence budget: a streaming agent outlives it, a silent one is cut, a never-silent one hits the cap", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "whl-acp-watchdog-"))
+  const start = (deadlineMs: number) => acpRuntime.start({ agent: "custom", command: ["node", fakeAgentPath], cwd, mode: "readonly", allowedRoots: [], brief: "watchdog test", deadlineMs })
+  let sess: LiveSession | undefined
+  try {
+    // [TEST_STREAM:<total_ms>:<gap_ms>] is a working agent: a thought chunk every gap_ms for total_ms, then the answer.
+    sess = await start(400)
+    const res = await sess.prompt("[TEST_STREAM:1000:50] review")
+    assert.equal(res.stopReason, "end_turn")
+    assert.equal(res.text, "streamed")
+    await sess.stop()
+
+    sess = await start(400)
+    await assert.rejects(sess.prompt("[TEST_STALL] review"), /ACP prompt timed out after 400ms of silence/)
+    await sess.stop()
+
+    sess = await start(200)
+    const t0 = Date.now()
+    await assert.rejects(sess.prompt("[TEST_STREAM:10000:25] review"), /ACP prompt timed out at the 800ms hard cap/)
+    assert.ok(Date.now() - t0 < 3000, "the cap bounded the turn")
+  } finally {
+    await sess?.stop().catch(() => {})
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
 test("acpRuntime handles initialize, permission gating, streaming, loadSession, and clean stop", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "whl-acp-"))
   const events: Array<{ kind: string; payload: unknown }> = []

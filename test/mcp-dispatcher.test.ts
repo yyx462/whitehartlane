@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { createWhlMcpServer } from "../src/mcp.ts"
+import { dispatchTask } from "../src/dispatcher.ts"
 import { acpRuntime, type StartSessionOpts } from "../src/runtime.ts"
 import { openStore } from "../src/store.ts"
 
@@ -218,5 +219,35 @@ test("MCP team_ask wires cwd and model overrides across readonly and worktree mo
     rmSync(repo, { recursive: true, force: true })
     rmSync(altCwd, { recursive: true, force: true })
     rmSync(wtCwd, { recursive: true, force: true })
+  }
+})
+
+test("a dispatched task that keeps working past the deadline finishes (r-7b0d4e3a)", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-dispatch-watchdog-"))
+  const store = openStore(":memory:")
+  store.upsertTeam({
+    name: "worker",
+    kind: "static",
+    description: "Streams while it works",
+    agent: "custom",
+    command: ["node", fakeAgentPath],
+    skills: [],
+    roots: [],
+    mode: "readonly",
+    accepts_followup: false,
+  })
+
+  try {
+    // dispatchTask passes no deadlineMs (its 600 s default is not test-waitable), so the test shortens the
+    // budget the way a caller would: on the runtime it hands the dispatcher.
+    const res = await dispatchTask(store, { to: "worker", goal: "[TEST_STREAM:1200:40] ship it", repo, wait: true }, {
+      runtimeFactory: () => ({ start: (opts) => acpRuntime.start({ ...opts, deadlineMs: 500 }) }),
+    })
+    assert.equal(res.status, "done", res.reason)
+    assert.equal(res.resultText, "streamed")
+    assert.equal(store.getRun(res.runId!)?.status, "done")
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
   }
 })
