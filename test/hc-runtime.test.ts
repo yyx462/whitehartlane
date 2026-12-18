@@ -165,7 +165,7 @@ test("opencode worktree mode allows edits while still sandboxing external_direct
   })
 })
 
-test("buildHcArgv formats model flags cleanly across pi, claude, codex, gemini, and custom", () => {
+test("buildHcArgv formats model flags cleanly across pi, claude, codex, gemini, agy, grok, and custom", () => {
   assert.deepEqual(
     buildHcArgv({ agent: "pi", cwd: "/tmp", model: "anthropic/claude-sonnet-4-6", mode: "readonly", allowedRoots: [] }),
     ["pi", "--provider", "anthropic", "--model", "claude-sonnet-4-6"],
@@ -208,6 +208,15 @@ test("buildHcArgv formats model flags cleanly across pi, claude, codex, gemini, 
   assert.deepEqual(
     buildHcArgv({ agent: "gemini", cwd: "/tmp", mode: "readonly", allowedRoots: [] }),
     ["gemini"],
+  )
+
+  assert.deepEqual(
+    buildHcArgv({ agent: "agy", cwd: "/tmp", model: "gemini-4-carbon-high", mode: "readonly", allowedRoots: [] }),
+    ["agy", "--model", "gemini-4-carbon-high"],
+  )
+  assert.deepEqual(
+    buildHcArgv({ agent: "grok", cwd: "/tmp", model: "grok-4.7", mode: "readonly", allowedRoots: [] }),
+    ["grok", "--model", "grok-4.7"],
   )
 
   assert.deepEqual(

@@ -37,6 +37,13 @@ test("whl mcp exposes all 11 tools cleanly over real stdio transport", async () 
       "worktree_diff",
       "worktree_reap",
     ])
+    const props = (name: string) => (tools.find((t) => t.name === name)!.inputSchema as unknown as {
+      properties: Record<string, { enum?: string[]; description?: string }>
+    }).properties
+    for (const name of ["team_ask", "spur_run", "pr_review"]) {
+      assert.deepEqual(props(name).level.enum, ["thinking", "simple"], `${name}.level is an enum an agent can read`)
+      assert.match(props(name).model.description ?? "", /REFUSED: whl never takes a model id/, `${name}.model says it is refused`)
+    }
     const res = await client.callTool({ name: "team_list", arguments: {} })
     const parsed = JSON.parse((res.content as Array<{ text?: string }>)[0]?.text ?? "{}")
     assert.equal(parsed.teams.length, 3)

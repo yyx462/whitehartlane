@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import type { Level } from "./models.ts"
 
 export type TeamKind = "static" | "live"
 export type RunMode = "readonly" | "worktree"
@@ -9,8 +10,8 @@ export type RunMode = "readonly" | "worktree"
 export type EffortLevel = "low" | "medium" | "high"
 
 export type TeamRecord = {
-  name: string; kind: TeamKind; description: string; agent: string; model?: string
-  fallback_models: string[]; effort?: EffortLevel; max_rounds?: number
+  name: string; kind: TeamKind; description: string; agent: string; level?: Level
+  effort?: EffortLevel; max_rounds?: number
   skills: string[]; roots: string[]; mode: RunMode; repo?: string
   session_id?: string; accepts_followup: boolean; spur_path?: string; command?: string[]; updated_at: number
 }
@@ -51,7 +52,7 @@ const toFtsQuery = (raw: string) =>
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS teams (
-  name TEXT PRIMARY KEY, kind TEXT NOT NULL, description TEXT NOT NULL, agent TEXT NOT NULL, model TEXT,
+  name TEXT PRIMARY KEY, kind TEXT NOT NULL, description TEXT NOT NULL, agent TEXT NOT NULL, level TEXT,
   skills_json TEXT NOT NULL, roots_json TEXT NOT NULL, mode TEXT NOT NULL, repo TEXT, session_id TEXT,
   accepts_followup INTEGER NOT NULL DEFAULT 0, spur_path TEXT, command_json TEXT, updated_at INTEGER NOT NULL
 );
@@ -76,7 +77,7 @@ CREATE TABLE IF NOT EXISTS events (
 
 const rowToTeam = (r: Record<string, unknown>): TeamRecord => ({
   name: String(r.name), kind: r.kind as TeamKind, description: String(r.description), agent: String(r.agent),
-  model: optStr(r.model), fallback_models: parseJson<string[]>(r.fallback_models_json, []),
+  level: optStr(r.level) as Level | undefined,
   effort: optStr(r.effort) as EffortLevel | undefined,
   max_rounds: typeof r.max_rounds === "number" ? r.max_rounds : undefined,
   skills: parseJson<string[]>(r.skills_json, []), roots: parseJson<string[]>(r.roots_json, []),
@@ -121,26 +122,26 @@ export function openStore(dbPath = defaultDbPath()) {
   db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;")
   db.exec(SCHEMA_SQL)
   const teamCols = new Set((db.prepare("PRAGMA table_info(teams)").all() as Array<{ name: string }>).map((c) => c.name))
-  for (const [col, def] of [["fallback_models_json", "TEXT"], ["effort", "TEXT"], ["max_rounds", "INTEGER"]] as const) {
+  for (const [col, def] of [["level", "TEXT"], ["effort", "TEXT"], ["max_rounds", "INTEGER"]] as const) {
     if (!teamCols.has(col)) db.exec(`ALTER TABLE teams ADD COLUMN ${col} ${def}`)
   }
 
   return {
     dbPath,
-    upsertTeam(team: Omit<TeamRecord, "updated_at" | "fallback_models"> & { fallback_models?: string[]; updated_at?: number }) {
+    upsertTeam(team: Omit<TeamRecord, "updated_at"> & { updated_at?: number }) {
       const ts = team.updated_at ?? Date.now()
       db.prepare(`
-        INSERT INTO teams (name, kind, description, agent, model, fallback_models_json, effort, max_rounds, skills_json, roots_json, mode, repo, session_id, accepts_followup, spur_path, command_json, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO teams (name, kind, description, agent, level, effort, max_rounds, skills_json, roots_json, mode, repo, session_id, accepts_followup, spur_path, command_json, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(name) DO UPDATE SET
-          kind=excluded.kind, description=excluded.description, agent=excluded.agent, model=excluded.model,
-          fallback_models_json=excluded.fallback_models_json, effort=excluded.effort, max_rounds=excluded.max_rounds,
+          kind=excluded.kind, description=excluded.description, agent=excluded.agent, level=excluded.level,
+          effort=excluded.effort, max_rounds=excluded.max_rounds,
           skills_json=excluded.skills_json, roots_json=excluded.roots_json, mode=excluded.mode, repo=excluded.repo,
           session_id=excluded.session_id, accepts_followup=excluded.accepts_followup, spur_path=excluded.spur_path,
           command_json=excluded.command_json, updated_at=excluded.updated_at
       `).run(
-        team.name, team.kind, team.description, team.agent, team.model ?? null,
-        JSON.stringify(team.fallback_models ?? []), team.effort ?? null, team.max_rounds ?? null,
+        team.name, team.kind, team.description, team.agent, team.level ?? null,
+        team.effort ?? null, team.max_rounds ?? null,
         JSON.stringify(team.skills), JSON.stringify(team.roots), team.mode,
         team.repo ?? null, team.session_id ?? null, team.accepts_followup ? 1 : 0,
         team.spur_path ?? null, team.command ? JSON.stringify(team.command) : null, ts,

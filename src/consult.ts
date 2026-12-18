@@ -89,7 +89,6 @@ export async function consultSession(
     session = await runtime.start({
       agent,
       cwd: repo,
-      model: team?.model,
       mode: "readonly",
       allowedRoots: team?.roots ?? [],
       brief: prompt,

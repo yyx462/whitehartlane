@@ -12,6 +12,7 @@ import { acpRuntime, type StartSessionOpts } from "../src/runtime.ts"
 import { openStore } from "../src/store.ts"
 
 const fakeAgentPath = resolve(dirname(fileURLToPath(import.meta.url)), "fake-acp-agent.mjs")
+process.env.WHL_MODELS = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures", "models.toml")
 
 function parseToolJson(res: { content: Array<{ type: string; text?: string }> }) {
   return JSON.parse(res.content[0].text ?? "{}")
@@ -113,7 +114,7 @@ test("MCP server + dispatcher handles team_expose, team_list, team_ask sync/asyn
   }
 })
 
-test("MCP team_ask wires cwd and model overrides across readonly and worktree modes", async () => {
+test("MCP team_ask takes a level, never a model: the card's level, a per-call level, and a direct model id is refused", async () => {
   const repo = mkdtempSync(join(tmpdir(), "whl-mcp-repo-"))
   const altCwd = mkdtempSync(join(tmpdir(), "whl-mcp-cwd-"))
   const wtCwd = mkdtempSync(join(tmpdir(), "whl-mcp-wt-"))
@@ -121,9 +122,9 @@ test("MCP team_ask wires cwd and model overrides across readonly and worktree mo
   store.upsertTeam({
     name: "review-team",
     kind: "static",
-    description: "Review team with default model",
+    description: "Review team pinned to the simple ladder",
     agent: "opencode",
-    model: "zhipuai-coding-plan/glm-5.4",
+    level: "simple",
     skills: [],
     roots: [],
     mode: "readonly",
@@ -157,17 +158,20 @@ test("MCP team_ask wires cwd and model overrides across readonly and worktree mo
   try {
     await Promise.all([server.connect(serverTx), client.connect(clientTx)])
 
-    // 1. Default readonly: uses repo as cwd and team.model
+    // 1. Default readonly: uses repo as cwd and the card's level (simple = first rung of the simple ladder)
     const res1 = parseToolJson(await client.callTool({
       name: "team_ask",
       arguments: { to: "review-team", goal: "Default check", repo },
     }))
     assert.equal(res1.ok, true)
     assert.equal(started[0].cwd, resolve(repo))
-    assert.equal(started[0].model, "zhipuai-coding-plan/glm-5.4")
+    assert.equal(started[0].model, "zhipuai-coding-plan/glm-5.3-flash")
     assert.equal(store.getRun(res1.runId)?.cwd, resolve(repo))
+    assert.deepEqual(store.listEvents(res1.runId).filter((e) => e.kind === "model").map((e) => e.payload), [
+      { model: "zhipuai-coding-plan/glm-5.3-flash", level: "simple", sessionId: "ses-1" },
+    ])
 
-    // 2. Readonly with explicit cwd + model override (including show/Orca mode)
+    // 2. Readonly with explicit cwd + level override (including show/Orca mode)
     const res2 = parseToolJson(await client.callTool({
       name: "team_ask",
       arguments: {
@@ -175,13 +179,13 @@ test("MCP team_ask wires cwd and model overrides across readonly and worktree mo
         goal: "Override check",
         repo,
         cwd: altCwd,
-        model: "zhipuai-coding-plan/glm-5.3-flash",
+        level: "thinking",
         show: true,
       },
     }))
     assert.equal(res2.ok, true)
     assert.equal(started[1].cwd, resolve(altCwd))
-    assert.equal(started[1].model, "zhipuai-coding-plan/glm-5.3-flash")
+    assert.equal(started[1].model, "zhipuai-coding-plan/glm-5.4")
     assert.equal(started[1].show, true)
     assert.equal(store.getRun(res2.runId)?.cwd, resolve(altCwd))
 
@@ -195,7 +199,7 @@ test("MCP team_ask wires cwd and model overrides across readonly and worktree mo
     assert.equal(started[2].cwd, wtCwd)
     assert.equal(res3.worktree, wtCwd)
 
-    // 4. Worktree mode with explicit cwd: uses explicit cwd and skips worktree allocation
+    // 4. Worktree mode with explicit cwd + a per-call level: uses explicit cwd and skips worktree allocation
     const res4 = parseToolJson(await client.callTool({
       name: "team_ask",
       arguments: {
@@ -203,15 +207,31 @@ test("MCP team_ask wires cwd and model overrides across readonly and worktree mo
         goal: "WT explicit cwd",
         repo,
         cwd: altCwd,
-        model: "minimax-cn-coding-plan/MiniMax-M4",
+        level: "thinking",
         mode: "worktree",
       },
     }))
     assert.equal(res4.ok, true)
     assert.equal(worktreeCalls, 1)
     assert.equal(started[3].cwd, resolve(altCwd))
-    assert.equal(started[3].model, "minimax-cn-coding-plan/MiniMax-M4")
+    assert.equal(started[3].model, "zhipuai-coding-plan/glm-5.4")
     assert.equal(res4.worktree, undefined)
+
+    // 5. A direct model id is refused before any session or worktree is created
+    const res5 = await client.callTool({
+      name: "team_ask",
+      arguments: {
+        to: "review-team",
+        goal: "Direct model",
+        repo,
+        model: "minimax-cn-coding-plan/MiniMax-M4",
+        mode: "worktree",
+      },
+    }) as { isError?: boolean; content: Array<{ text?: string }> }
+    assert.equal(res5.isError, true)
+    assert.match(res5.content[0].text ?? "", /team_ask\.model: whl refuses direct model ids/)
+    assert.equal(started.length, 4)
+    assert.equal(worktreeCalls, 1)
   } finally {
     await client.close().catch(() => {})
     await server.close().catch(() => {})

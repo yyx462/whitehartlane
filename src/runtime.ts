@@ -50,6 +50,7 @@ function defaultAcpCommand(agent: string, custom?: string[]): string[] {
     case "opencode": return ["opencode", "acp"]
     case "claude": return ["claude-agent-acp"]
     case "codex": return ["codex-acp"]
+    case "agy": return ["agy", "acp"]
     case "gemini": return ["gemini", "--experimental-acp"]
     default: throw new Error(`No ACP adapter configured for agent "${agent}"`)
   }
@@ -179,6 +180,7 @@ export const acpRuntime: AgentRuntime = {
             await conn.unstable_setSessionModel({ sessionId, modelId: opts.model })
           } catch (err2) {
             if (!isNotFound(err2)) throw err2
+            throw new Error(`cannot set model "${opts.model}": this agent has neither session/set_config_option nor session/set_model`)
           }
         }
       }
@@ -275,7 +277,7 @@ export function buildHcArgv(
     }
     return argv
   }
-  if (opts.agent === "claude" || opts.agent === "codex" || opts.agent === "gemini") {
+  if (opts.agent === "claude" || opts.agent === "codex" || opts.agent === "gemini" || opts.agent === "agy" || opts.agent === "grok") {
     return opts.model ? [opts.agent, "--model", opts.model] : [opts.agent]
   }
   return [opts.agent]
@@ -287,6 +289,7 @@ export const hcRuntime: AgentRuntime = {
     const timeoutSec = Math.max(1, Math.ceil(deadlineMs / 1000))
     const run = opts.hcRunner ?? createDefaultHcRunner(deadlineMs + 10_000)
     const argv = buildHcArgv(opts)
+    if (opts.model && opts.agent === "custom") throw new Error(`cannot set model "${opts.model}": a custom command runs as written under --show / --keep`)
     const raw = run(["run", "--bg", "--json", "--cwd", opts.cwd, "--", ...argv])
     let tid = ""
     try {

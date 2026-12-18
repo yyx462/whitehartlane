@@ -2,7 +2,7 @@
 
 **Slim multi-agent wrapper for coding agent teams (~2,000 LOC).**
 
-WhiteHartLane connects independent coding agents (OpenCode, Claude Code, Codex, Gemini, Pi, Grok) through a **Shared Local Blackboard** (SQLite + FTS5) and **MCP** (`whl mcp`), running workers via **ACP** (`@agentclientprotocol/sdk`, with a thin `hc` fallback), isolated **`gwt` worktrees**, deterministic **`jev`** permission gates, and **`notify`** Decision Gates.
+WhiteHartLane connects independent coding agents (OpenCode, Claude Code, Codex, Gemini, Pi, Grok, Antigravity) through a **Shared Local Blackboard** (SQLite + FTS5) and **MCP** (`whl mcp`), running workers via **ACP** (`@agentclientprotocol/sdk`, with a thin `hc` fallback), isolated **`gwt` worktrees**, deterministic **`jev`** permission gates, and **`notify`** Decision Gates. Every run names a model **level**, never a model id; the ordered ladders live in one file (`~/.config/whl/models.toml`).
 
 ---
 
@@ -52,11 +52,12 @@ ln -sf "$PWD/bin/whl" ~/.local/bin/whl
 whl --version
 ```
 
-Seed starter Team Cards (`research.toml`, `emil-ui.toml`, `pr-review.toml`) and wire `whl mcp` into your agent harness (for example `~/.config/opencode/opencode.jsonc`):
+Seed starter Team Cards (`research.toml`, `emil-ui.toml`, `pr-review.toml`) and the model ladders, and wire `whl mcp` into your agent harness (for example `~/.config/opencode/opencode.jsonc`):
 
 ```bash
 mkdir -p ~/.config/whl/teams
 cp teams/*.toml ~/.config/whl/teams/
+cp models.toml ~/.config/whl/models.toml   # then edit the orders — whl runs nothing until this file exists
 ```
 
 ```jsonc
@@ -78,13 +79,13 @@ cp teams/*.toml ~/.config/whl/teams/
 | --- | --- |
 | `team_list` | List static Team Cards and live exposed sessions (`kind`, `repo` filters) |
 | `team_expose` | Register a live session on the Blackboard so other agents can discover or consult it |
-| `team_ask` | Dispatch a bounded task (`to`, `goal`, `repo`, `mode`, `files`, `constraints`, `wait`, `hop_count`, `show`) |
+| `team_ask` | Dispatch a bounded task (`to`, `goal`, `repo`, `mode`, `files`, `constraints`, `wait`, `hop_count`, `show`, `level`) |
 | `team_poll` | Poll status and result branch/text for an async `team_ask` (`msg_id`) |
 | `session_consult` | Query FTS5 knowledge notes first, or run a read-only ACP fork (`acp-fork`) on a pro session |
 | `knowledge_publish` | Save a repo/commit-tagged insight from a session into FTS5 |
 | `knowledge_search` | Search shared knowledge notes across sessions |
 | `spur_run` | Run a declarative 4-topology Spur workflow (`gate`, `solo`, `parallel`, `exchange`) |
-| `pr_review` | Run smart, cheap configurable pre-merge PR review (`effort`, `model`, `fallback_models`, `max_rounds`) |
+| `pr_review` | Run smart, cheap configurable pre-merge PR review (`effort`, `level`, `max_rounds`) |
 | `worktree_diff` | Inspect git diff stat/patch and untracked files for a run or message worktree |
 | `worktree_reap` | Remove a finished worktree by id or all finished worktrees (`all = true`) |
 
@@ -93,10 +94,11 @@ cp teams/*.toml ~/.config/whl/teams/
 ```bash
 whl mcp                                  # Start stdio MCP server
 whl teams                                # Sync and list static + live teams
-whl ask <team> "<goal>" [--repo <dir>] [--mode readonly|worktree] [--file <p>...] [--show] [--async]
+whl models                               # Print the model ladders whl may use (per agent: thinking, simple)
+whl ask <team> "<goal>" [--repo <dir>] [--mode readonly|worktree] [--level thinking|simple] [--file <p>...] [--show] [--async]
 whl consult <team> "<question>" [--skip-cache]
-whl spur <file.toml> [--repo <dir>] [--model <m>] [--effort low|medium|high] [--max-rounds N] [--slots N]
-whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--model <m>] [--effort low|medium|high|auto] [--max-rounds N]
+whl spur <file.toml> [--repo <dir>] [--level thinking|simple] [--effort low|medium|high] [--max-rounds N] [--slots N]
+whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--level thinking|simple] [--effort low|medium|high|auto] [--max-rounds N]
 whl diff <id> [--stat] [--base <ref>]    # Inspect worktree diff for a run or message
 whl reap [<id> | --all] [--force]        # Remove finished whl worktree(s)
 whl status [id]                          # Show recent messages/runs or one detail
@@ -119,7 +121,25 @@ roots = ["~/.vista"]
 mode = "worktree"
 ```
 
-Optional Team Card fields: `model`, `fallback_models`, `effort` (`"low" | "medium" | "high"`), `max_rounds`, `spur`, `command` (only when `agent = "custom"`).
+Optional Team Card fields: `level` (`"thinking" | "simple"`), `effort` (`"low" | "medium" | "high"`), `max_rounds`, `spur`, `command` (only when `agent = "custom"`).
+
+---
+
+## Model Ladders (`~/.config/whl/models.toml`)
+
+`whl` never takes a model id: `--model`, `model =`, and `fallback_models =` are refused at every door (`INV-10`). A run names a **level** instead and the ordered ladder for that level comes from one file:
+
+```toml
+[agents.opencode]
+thinking = ["zhipuai-coding-plan/glm-5.4", "zai-coding-plan/glm-5.4", "xai/grok-4.7"]   # large model, first choice first
+simple    = ["zhipuai-coding-plan/glm-5.3-flash", "zai-coding-plan/glm-5.3-flash"]     # small model
+```
+
+- **Levels:** `thinking` for large models, `simple` for small ones. Default: `simple` when `effort = "low"`, else `thinking`. A caller may pin one — `--level`, the `level` argument of `team_ask` / `spur_run` / `pr_review`, `[spur].level`, a Team Card's `level`, or per `[[stage]]` / unit / member (the most specific wins).
+- **The walk:** a rung that fails to start, or whose prompt dies (timeout, provider error), is skipped for the next rung of the same level; every skip is a `model_fallback` event and every start a `model` event (model, level, session id) on the Blackboard. A restarted session meets its brief again before the retried prompt.
+- **The model is really set, or the rung fails:** over ACP whl sets it with `session/set_config_option` (falling back to `session/set_model`); an id the agent rejects is a failed rung, and an agent that offers neither call never starts a session. A custom command under `--show` / `--keep` runs as written, so it cannot take a ladder model and is refused.
+- **Honest exhaustion:** when every rung fails the run fails with a reason that lists them all (`… — see: whl models`). A result carries `modelsUsed`.
+- **Fail closed:** no file, an unknown agent, or a malformed table stops the run before any session starts; `whl models` prints what `whl` loaded (or exactly what is wrong). `WHL_MODELS` points at another file (tests, CI).
 
 ---
 
@@ -138,7 +158,7 @@ One unified engine (`src/spur.ts`) supports four stage topologies executed seque
 
 `pr_review` (`src/review.ts`) is built on `runSpur` and tuned to keep token spend low:
 
-- **Configurable per call or Team Card:** `agent`, `model`, `fallback_models`, `effort` (`auto | low | medium | high`), `max_rounds`, `deadline_s`.
+- **Configurable per call or Team Card:** `agent`, `level`, `effort` (`auto | low | medium | high`), `max_rounds`, `deadline_s`.
 - **`deadline_s` is a silence budget, not a wall clock (`INV-9`):** an ACP prompt (lens, spur unit, task or consult) is cut only after that long with no agent update — every update re-arms the watchdog — or at the hard cap of 4 × the budget. Review defaults by effort: `low` 180 s, `medium` 360 s, `high` 600 s; other runs default to 600 s.
 - **Auto-effort scaling:** `effort = "auto"` picks `"low"` (1 lens: `correctness`) when changed lines `<= 60`, and `"medium"` (2 lenses: `correctness` + `tests`) above that; `"high"` adds `architecture`.
 - **Delta diffs & empty-diff skip:** Empty diffs accept immediately (0 LLM calls); round 2+ diffs only `priorHead..HEAD`.

@@ -52,3 +52,24 @@ bug that escapes review adds an entry — that is the compounding trick
   agents also sit silent for a 62 s tool call (r-43c6de74) or a 120 s
   provider stall that opencode retries (r-49b5c835), so the silence
   budget stays in whole hundreds of seconds — never a tighter knob).
+- **INV-10 A model is chosen by one file, never by a caller.** No door
+  accepts a model id — `--model`, `model =`, and `fallback_models` are
+  refused at every depth (`refuseDirectModels`). A run names a level
+  (`thinking | simple`), `ladderWorker` walks that level's ordered
+  ladder from `~/.config/whl/models.toml`, a rung that fails to start
+  or whose prompt dies is skipped for the next, and a run stops only
+  when the ladder is empty — naming every rung it tried. The model is
+  set for real: an id the agent rejects fails its rung, and an agent
+  that cannot set a model starts nothing. Areas: the
+  one owner `src/models.ts` ↔ its callers `spur.ts`, `review.ts`,
+  `dispatcher.ts`, `teams.ts`, `mcp.ts`, `bin/whl.ts`, and the model
+  call in `runtime.ts`. Test: a model id
+  at any depth throws; a start failure and a dead prompt each move to
+  the next rung; `modelsUsed` and the `model` events name what ran
+  (the 2026-12-18 escape — a spur migrated to v2 pinned
+  `model = "zhipuai-coding-plan/glm-5.3"` in four `spur.toml` files;
+  across the Blackboard's first 41 runs 0 carried a model id, the
+  start-only ladder fired 0 times, and opencode's ACP had answered
+  "Method not found" to the only model call the runtime made —
+  swallowed — so no asked-for model was ever set; 27 of 32 failed runs
+  timed out mid-prompt).

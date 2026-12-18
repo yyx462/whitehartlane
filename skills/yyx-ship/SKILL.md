@@ -2,7 +2,7 @@
 name: yyx-ship
 description: >-
   Run pre-merge adversarial PR review (`pr_review` MCP tool or `whl review`)
-  with configurable effort, model, fallback_models, and max_rounds, fix proven
+  with configurable effort, level, and max_rounds, fix proven
   findings, and merge via `gwt` once accepted. Triggers: "ship this PR",
   "review then merge", "run pr-review".
 ---
@@ -10,7 +10,7 @@ description: >-
 # yyx-ship — WhiteHartLane v2 Ship Gate
 
 1. **Run `pr_review`** (MCP tool `pr_review`, or CLI `whl review --repo <dir>`):
-   - Configure `effort` (`auto | low | medium | high`), `model`, `fallback_models`, and `max_rounds` (default `2`) as needed.
+   - Configure `effort` (`auto | low | medium | high`), `level` (`thinking | simple` — never a model id; ladders live in `~/.config/whl/models.toml`), and `max_rounds` (default `2`) as needed.
    - `effort = "auto"` scales lenses automatically (`<= 60` changed lines → `low` / 1 lens; larger diffs → `medium` / 2 lenses).
    - Round 2+ automatically reviews only the delta diff since the last judged `headSha`.
 2. **Handle the verdict:**

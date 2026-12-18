@@ -10,7 +10,7 @@ test("store round-trips teams, messages, runs, events, and FTS5 knowledge", () =
       kind: "static",
       description: "UI polish team",
       agent: "claude",
-      model: "sonnet",
+      level: "thinking",
       skills: ["@emil-design-eng"],
       roots: ["~/.vista"],
       mode: "worktree",
@@ -33,6 +33,8 @@ test("store round-trips teams, messages, runs, events, and FTS5 knowledge", () =
 
     assert.equal(store.listTeams().length, 2)
     assert.equal(store.getTeam("emil-ui")?.skills[0], "@emil-design-eng")
+    assert.equal(store.getTeam("emil-ui")?.level, "thinking")
+    assert.equal(store.getTeam("pro-ch")?.level, undefined)
     assert.equal(store.pruneStaleLiveTeams(100, 1000), 1)
     assert.equal(store.listTeams({ kind: "live" }).length, 0)
 

@@ -17,6 +17,9 @@ VER="$(WHL_HOME="$TMP_DIR/home" WHL_TEAMS_DIR="$PWD/teams" "$TMP_DIR/whl" --vers
 WHL_HOME="$TMP_DIR/home" WHL_TEAMS_DIR="$PWD/teams" "$TMP_DIR/whl" teams | grep -q "pr-review" || {
   echo "FAIL: whl teams missing pr-review"; exit 1;
 }
+WHL_MODELS="$PWD/models.toml" "$TMP_DIR/whl" models | grep -q '"zhipuai-coding-plan/glm-5.4"' || {
+  echo "FAIL: whl models does not load the seed models.toml"; exit 1;
+}
 
 echo "== core LOC budget (<= 2500)"
 LOC="$(wc -l src/*.ts bin/*.ts bin/whl | awk 'END{print $1}')"

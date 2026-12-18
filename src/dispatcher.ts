@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto"
 import { resolve } from "node:path"
+import { agentLadders, asLevel, defaultLevel, ladderWorker, refuseDirectModels, type Level } from "./models.ts"
 import { defaultNotify, type NotifyFn } from "./notify.ts"
 import { createRuntime, type AgentRuntime, type StartSessionOpts } from "./runtime.ts"
 import type { RunMode, Store, TeamRecord } from "./store.ts"
@@ -14,7 +15,7 @@ export type DispatchRequest = {
   goal: string
   repo: string
   cwd?: string
-  model?: string
+  level?: Level
   branch?: string
   mode?: RunMode
   files?: string[]
@@ -92,6 +93,10 @@ export async function dispatchTask(store: Store, req: DispatchRequest, deps: Dis
     return { ok: false, msgId, status: "needs_human", reason: "hop-limit-exceeded" }
   }
 
+  refuseDirectModels(req, "team_ask")
+  const ladders = agentLadders(team.agent)
+  const level = asLevel(req.level, "team_ask level") ?? asLevel(team.level, `team card "${team.name}" level`) ?? defaultLevel(team.effort ?? "medium")
+
   const runId = `r-${randomBytes(4).toString("hex")}`
   store.enqueueMessage({
     id: msgId,
@@ -138,25 +143,22 @@ export async function dispatchTask(store: Store, req: DispatchRequest, deps: Dis
   const runtime = (deps.runtimeFactory ?? createRuntime)({ agent: team.agent, show: req.show, keep: req.keep })
 
   const execute = async (): Promise<DispatchResult> => {
-    let session: Awaited<ReturnType<AgentRuntime["start"]>> | undefined
+    const worker = ladderWorker(runtime, {
+      agent: team.agent,
+      cwd,
+      mode,
+      allowedRoots: team.roots,
+      brief,
+      resumeSessionId: req.resume_session_id,
+      show: req.show,
+      keep: req.keep,
+      command: team.command,
+      jevRunner: deps.jevRunner,
+      onEvent: (kind, payload) => store.appendEvent(runId, kind, payload),
+    }, ladders[level], level)
     try {
-      session = await runtime.start({
-        agent: team.agent,
-        cwd,
-        model: req.model ?? team.model,
-        mode,
-        allowedRoots: team.roots,
-        brief,
-        resumeSessionId: req.resume_session_id,
-        show: req.show,
-        keep: req.keep,
-        command: team.command,
-        jevRunner: deps.jevRunner,
-        onEvent: (kind, payload) => store.appendEvent(runId, kind, payload),
-      })
-      store.updateRun(runId, { session_id: session.sessionId })
-      const res = await session.prompt(brief)
-      store.updateRun(runId, { status: "done", summary: res.text.slice(0, 500) })
+      const res = await worker.prompt(brief)
+      store.updateRun(runId, { session_id: worker.sessionId, status: "done", summary: res.text.slice(0, 500) })
       store.updateMessage(msgId, { status: "done", result_text: res.text, result_branch: resultBranch })
       return {
         ok: true,
@@ -164,7 +166,7 @@ export async function dispatchTask(store: Store, req: DispatchRequest, deps: Dis
         runId,
         status: "done",
         resultText: res.text,
-        sessionId: session.sessionId,
+        sessionId: worker.sessionId,
         worktree,
       }
     } catch (err) {
@@ -181,7 +183,7 @@ export async function dispatchTask(store: Store, req: DispatchRequest, deps: Dis
       }
       return { ok: false, msgId, runId, status: "failed", reason: msg, worktree }
     } finally {
-      await session?.stop().catch(() => {})
+      await worker.stop()
     }
   }
 

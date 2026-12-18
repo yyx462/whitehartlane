@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import test from "node:test"
@@ -9,8 +9,9 @@ import { parseSpurToml, runSpur, type SpurSpec } from "../src/spur.ts"
 import { openStore } from "../src/store.ts"
 
 const fakeAgentPath = resolve(dirname(fileURLToPath(import.meta.url)), "fake-acp-agent.mjs")
+process.env.WHL_MODELS = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures", "models.toml")
 
-test("spur parses TOML strictly, runs all 4 topologies, scales by effort, and revises live on red check", async () => {
+test("spur parses TOML strictly, runs all 4 topologies, scales by effort, revises live on red check, and records the model each unit ran on", async () => {
   const repo = mkdtempSync(join(tmpdir(), "whl-spur-"))
   const store = openStore(":memory:")
   try {
@@ -20,7 +21,6 @@ test("spur parses TOML strictly, runs all 4 topologies, scales by effort, and re
       name: "all-four",
       agent: "custom",
       command: ["node", fakeAgentPath],
-      fallback_models: [],
       effort: "medium",
       max_rounds: 2,
       slots: 2,
@@ -59,6 +59,8 @@ test("spur parses TOML strictly, runs all 4 topologies, scales by effort, and re
     assert.equal(res.outputs["p1.u3"], undefined)
     assert.match(res.outputs["e1.a"], /STOP: agreed/)
     assert.ok(store.listEvents(res.runId).some((e) => e.kind === "check_revise"))
+    assert.deepEqual(res.modelsUsed, ["big/one"])
+    assert.equal(store.listEvents(res.runId).filter((e) => e.kind === "model").length, 5)
   } finally {
     store.close()
     rmSync(repo, { recursive: true, force: true })
@@ -72,7 +74,7 @@ test("parallel lenses that keep streaming past the deadline are not cut (r-40cb1
     // Both lenses stream a thought chunk every 40 ms for 1.5x the 1 s deadline: the shape of every timed-out
     // review, where one fixed wall-clock timer cancelled two working lenses and failed the whole stage.
     const res = await runSpur(store, {
-      name: "lenses", agent: "custom", command: ["node", fakeAgentPath], fallback_models: [], effort: "medium",
+      name: "lenses", agent: "custom", command: ["node", fakeAgentPath], effort: "medium",
       max_rounds: 1, slots: 3, deadline_s: 1, mode: "readonly", roots: [],
       stages: [{
         id: "lenses", topology: "parallel",
@@ -91,39 +93,129 @@ test("parallel lenses that keep streaming past the deadline are not cut (r-40cb1
   }
 })
 
-test("spur model fallback ladder switches on runtime start failure", async () => {
-  const repo = mkdtempSync(join(tmpdir(), "whl-spur-fb-"))
-  const store = openStore(":memory:")
-  const tried: Array<string | undefined> = []
-  const fakeRt: AgentRuntime = {
+type Behavior = { startFails?: string[]; promptDiesOnce?: string; promptAlwaysDies?: boolean }
+
+function ladderRuntime(behavior: Behavior, log: string[] = []) {
+  const tried: string[] = []
+  const runtime: AgentRuntime = {
     async start(opts) {
-      tried.push(opts.model)
-      if (opts.model === "bad/model") throw new Error("provider 429")
+      tried.push(opts.model!)
+      if (behavior.startFails?.includes(opts.model!)) throw new Error("provider 429")
+      let n = 0
       return {
-        sessionId: "s-fb",
-        sessionMode: "new",
-        async prompt() { return { text: "ok", stopReason: "end_turn" } },
+        sessionId: `s-${opts.model}`,
+        sessionMode: "new" as const,
+        async prompt(text: string) {
+          n++
+          log.push(`${opts.model}:${text.split("\n")[0]}`)
+          if (behavior.promptAlwaysDies || (behavior.promptDiesOnce === opts.model && n === 1)) throw new Error("ACP prompt timed out after 360000ms of silence")
+          return { text: "ok", stopReason: "end_turn" }
+        },
         async stop() {},
       }
     },
   }
+  return { runtime, tried }
+}
+
+const SOLO = { name: "fb", agent: "custom", level: "thinking" as const, effort: "medium" as const, max_rounds: 1, slots: 1, deadline_s: 10, mode: "readonly" as const, roots: [] as string[] }
+const solo = () => ({ ...SOLO, stages: [{ id: "s1", topology: "solo" as const, brief: "hi" }] })
+
+test("a spur names a level, never a model: the ladder walks past a start failure and past a dead prompt, and stops honestly when empty", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-spur-fb-"))
+  const store = openStore(":memory:")
+  try {
+    const onStart = ladderRuntime({ startFails: ["big/one"] })
+    const r1 = await runSpur(store, solo(), { repo }, { runtimeFactory: () => onStart.runtime })
+    assert.equal(r1.ok, true, r1.reason)
+    assert.deepEqual(onStart.tried, ["big/one", "big/two"])
+    assert.deepEqual(r1.modelsUsed, ["big/two"])
+    assert.deepEqual(ladderEvents(store, r1.runId), ["model_fallback:big/one", "model:big/two"])
+
+    const log: string[] = []
+    const onPrompt = ladderRuntime({ promptDiesOnce: "big/one" }, log)
+    const r2 = await runSpur(store, solo(), { repo }, { runtimeFactory: () => onPrompt.runtime })
+    assert.equal(r2.ok, true, r2.reason)
+    assert.deepEqual(onPrompt.tried, ["big/one", "big/two"])
+    assert.deepEqual(r2.modelsUsed, ["big/one", "big/two"])
+    assert.deepEqual(log, ["big/one:hi", "big/two:hi"], "the dead prompt is resent on the next rung")
+    assert.deepEqual(ladderEvents(store, r2.runId), ["model:big/one", "model_fallback:big/one", "model:big/two"])
+
+    const dead = ladderRuntime({ promptAlwaysDies: true })
+    const r3 = await runSpur(store, solo(), { repo }, { runtimeFactory: () => dead.runtime })
+    assert.equal(r3.ok, false)
+    assert.match(r3.reason!, /all 2 thinking models failed for custom \(big\/one > big\/two\): ACP prompt timed out after 360000ms of silence — see: whl models/)
+    assert.equal(store.getRun(r3.runId)?.status, "failed")
+
+    const unnamed = await runSpur(store, { ...solo(), agent: "nope" }, { repo }, { runtimeFactory: () => dead.runtime })
+    assert.match(unnamed.reason!, /no \[agents\.nope\] table for agent "nope" — add one, or use an agent that has it: custom, opencode/)
+    assert.deepEqual(dead.tried, ["big/one", "big/two"], "an agent without a ladder starts nothing")
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+function ladderEvents(store: ReturnType<typeof openStore>, runId: string) {
+  return store.listEvents(runId)
+    .filter((e) => e.kind === "model" || e.kind === "model_fallback")
+    .map((e) => `${e.kind}:${(e.payload as { model: string }).model}`)
+}
+
+test("end to end through the real ACP runtime: a rung the agent rejects is skipped and the next rung answers", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-spur-acp-ladder-"))
+  const store = openStore(":memory:")
+  const file = join(repo, "models.toml")
+  const before = process.env.WHL_MODELS
+  writeFileSync(file, '[agents.custom]\nthinking = ["bad/model", "big/two"]\nsimple = ["cheap/flash"]\n')
+  process.env.WHL_MODELS = file
   try {
     const res = await runSpur(store, {
-      name: "fb",
-      agent: "opencode",
-      model: "bad/model",
-      fallback_models: ["cheap/flash"],
-      effort: "low",
-      max_rounds: 1,
-      slots: 1,
-      deadline_s: 10,
-      mode: "readonly",
-      roots: [],
-      stages: [{ id: "s1", topology: "solo", brief: "hi" }],
-    }, { repo }, { runtimeFactory: () => fakeRt })
-    assert.equal(res.ok, true)
-    assert.equal(res.modelUsed, "cheap/flash")
-    assert.deepEqual(tried, ["bad/model", "cheap/flash"])
+      ...solo(), command: ["node", fakeAgentPath],
+      stages: [{ id: "s1", topology: "solo", brief: "hello ladder" }],
+    }, { repo }, { runtimeFactory: () => acpRuntime })
+    assert.equal(res.ok, true, res.reason)
+    assert.equal(res.outputs.s1, "echo:hello ladder;turns:1")
+    assert.deepEqual(res.modelsUsed, ["big/two"])
+    assert.deepEqual(ladderEvents(store, res.runId), ["model_fallback:bad/model", "model:big/two"])
+    assert.match((store.listEvents(res.runId).find((e) => e.kind === "model_fallback")!.payload as { error: string }).error, /model not found: bad\/model/)
+  } finally {
+    if (before === undefined) delete process.env.WHL_MODELS
+    else process.env.WHL_MODELS = before
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test("level resolves unit > stage > run > effort default, and a direct model id is refused at every depth", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-spur-level-"))
+  const store = openStore(":memory:")
+  try {
+    const pins = ladderRuntime({})
+    const res = await runSpur(store, {
+      ...SOLO, level: undefined,
+      stages: [{
+        id: "p", topology: "parallel", level: "thinking",
+        units: [{ id: "cheap", brief: "a", level: "simple" }, { id: "deep", brief: "b" }],
+      }],
+    }, { repo, effort: "low" }, { runtimeFactory: () => pins.runtime })
+    assert.equal(res.ok, true, res.reason)
+    assert.deepEqual(pins.tried, ["cheap/flash", "big/one"], "unit level beats stage level; stage level beats the effort default")
+
+    const byEffort = ladderRuntime({})
+    await runSpur(store, { ...solo(), level: undefined }, { repo, effort: "low" }, { runtimeFactory: () => byEffort.runtime })
+    assert.deepEqual(byEffort.tried, ["cheap/flash"], "effort low defaults to simple")
+
+    const byFlag = ladderRuntime({})
+    await runSpur(store, { ...solo(), level: "simple" }, { repo, level: "thinking" }, { runtimeFactory: () => byFlag.runtime })
+    assert.deepEqual(byFlag.tried, ["big/one"], "--level beats [spur].level")
+
+    const refusal = /refuses direct model ids/
+    assert.throws(() => parseSpurToml(`[spur]\nname = "x"\nmodel = "zhipuai-coding-plan/glm-5.3"\n[[stage]]\nid = "g"\ntopology = "gate"\nrun = "true"\n`), refusal)
+    assert.throws(() => parseSpurToml(`[spur]\nname = "x"\n[[stage]]\nid = "p"\ntopology = "parallel"\n[[stage.units]]\nid = "u"\nbrief = "b"\nfallback_models = ["a/b"]\n`), refusal)
+    assert.throws(() => parseSpurToml(`[spur]\nname = "x"\nlevel = "glm-5.3"\n[[stage]]\nid = "g"\ntopology = "gate"\nrun = "true"\n`), refusal)
+    await assert.rejects(runSpur(store, { ...solo(), model: "a/b" } as never, { repo }), refusal)
+    await assert.rejects(runSpur(store, solo(), { repo, fallback_models: ["a/b"] } as never), refusal)
   } finally {
     store.close()
     rmSync(repo, { recursive: true, force: true })
