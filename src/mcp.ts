@@ -1,4 +1,5 @@
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod"
@@ -9,11 +10,22 @@ import { runSpur, type SpurDeps, type SpurSpec } from "./spur.ts"
 import type { Store } from "./store.ts"
 import { diffWorktree, reapAllWorktrees, reapWorktree } from "./worktree.ts"
 
-function jsonText(data: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] }
+function codeHash(path: string): string {
+  try {
+    return createHash("sha1").update(readFileSync(path)).digest("hex")
+  } catch {
+    return ""
+  }
 }
 
 export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDeps & SpurDeps & ReviewDeps = {}): McpServer {
+  const entry = process.argv[1]
+  const loadedCode = entry ? codeHash(entry) : ""
+  const jsonText = (data: unknown) => {
+    const stale = loadedCode && entry && codeHash(entry) !== loadedCode
+    const body = stale ? { ...(data as object), stale: `stale whl server: ${entry} on disk no longer matches the code this server is running; restart the whl MCP server before debugging a failure` } : data
+    return { content: [{ type: "text" as const, text: JSON.stringify(body, null, 2) }] }
+  }
   const server = new McpServer({ name: "whl", version: "2.0.0-alpha.1" })
 
   server.registerTool(
