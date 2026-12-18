@@ -102,8 +102,22 @@ const agent = (conn) => ({
       writeOutcome = wrPerm.outcome.outcome === "selected" ? wrPerm.outcome.optionId : wrPerm.outcome.outcome
     }
 
+    const stream = /\[TEST_STREAM:(\d+):(\d+)\]/.exec(text)
+    const thought = () => conn.sessionUpdate({
+      sessionId: params.sessionId,
+      update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } },
+    })
+    if (stream) {
+      for (const end = Date.now() + Number(stream[1]); Date.now() < end; await new Promise((r) => setTimeout(r, Number(stream[2])))) await thought()
+    } else if (text.includes("[TEST_STALL]")) {
+      await thought()
+      return new Promise(() => {})
+    }
+
     let reply = ""
-    if (text.includes("[TEST_PERMS]")) {
+    if (stream) {
+      reply = "streamed"
+    } else if (text.includes("[TEST_PERMS]")) {
       reply = `perms:${allowedOutcome},${secretOutcome};turns:${sess.history.length}`
     } else if (text.includes("[TEST_WRITE_DENY]")) {
       reply = `write:${writeOutcome};turns:${sess.history.length}`

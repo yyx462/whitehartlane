@@ -30,6 +30,8 @@ export type PromptResult = {
 
 export type SessionMode = "fork" | "load" | "new"
 
+const DEADLINE_CAP = 4
+
 export interface LiveSession {
   sessionId: string
   sessionMode: SessionMode
@@ -100,6 +102,7 @@ export const acpRuntime: AgentRuntime = {
     child.stderr?.on("data", (d: Buffer) => { stderrBuf = (stderrBuf + d.toString("utf8")).slice(-2000) })
 
     let textChunks: string[] = []
+    let onAgentUpdate: (() => void) | undefined
     const client: acp.Client = {
       async requestPermission(params) {
         const targetPath = extractTargetPath(params.toolCall)
@@ -130,6 +133,7 @@ export const acpRuntime: AgentRuntime = {
         if (u.sessionUpdate === "agent_message_chunk" && u.content.type === "text") {
           textChunks.push(u.content.text)
         }
+        onAgentUpdate?.()
         opts.onEvent?.("session_update", { kind: u.sessionUpdate })
       },
     }
@@ -174,20 +178,30 @@ export const acpRuntime: AgentRuntime = {
         agentCapabilities: caps,
         async prompt(text: string): Promise<PromptResult> {
           textChunks = []
-          const deadline = opts.deadlineMs ?? 600_000
+          const silenceMs = opts.deadlineMs ?? 600_000
+          const capMs = silenceMs * DEADLINE_CAP
+          const capAt = Date.now() + capMs
           let timer: ReturnType<typeof setTimeout> | undefined
           try {
             const res = await Promise.race([
               conn.prompt({ sessionId, prompt: [{ type: "text", text }] }),
               new Promise<never>((_, reject) => {
-                timer = setTimeout(() => {
+                const cut = () => {
                   void conn.cancel({ sessionId }).catch(() => {})
-                  reject(new Error(`ACP prompt timed out after ${deadline}ms`))
-                }, deadline)
+                  reject(new Error(Date.now() >= capAt
+                    ? `ACP prompt timed out at the ${capMs}ms hard cap`
+                    : `ACP prompt timed out after ${silenceMs}ms of silence`))
+                }
+                onAgentUpdate = () => {
+                  if (timer) clearTimeout(timer)
+                  timer = setTimeout(cut, Math.min(silenceMs, capAt - Date.now()))
+                }
+                onAgentUpdate()
               }),
             ])
             return { text: textChunks.join(""), stopReason: res.stopReason }
           } finally {
+            onAgentUpdate = undefined
             if (timer) clearTimeout(timer)
           }
         },

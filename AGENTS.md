@@ -34,5 +34,5 @@ Shapes: see yyxSkills `docs/agents/repo-layout.md`.
 
 - **Minimalism (`v2` budget):** Wrap ACP (`@agentclientprotocol/sdk`), MCP (`@modelcontextprotocol/sdk`), Node built-in SQLite (`node:sqlite`), `gwt`, `jev`, and `notify` instead of rebuilding transport, pane-scraping, or UI layers. Keep `src/*.ts` + `bin/*.ts` + `bin/whl` <= 2,500 LOC.
 - **No stdout pollution in `whl mcp`:** Diagnostic output goes to `stderr` only; `stdout` is strictly MCP JSON-RPC.
-- **Keep `INVARIANTS.md` laws:** Never stop a worker while `prompt()` is active (`INV-1`), refuse unknown TOML fields (`INV-2`), keep decisions single-owner (`INV-3`), report infra failures honestly (`INV-4`), and block merges only on twice-failing `repro_cmd` facts (`INV-8`).
+- **Keep `INVARIANTS.md` laws:** Never stop a worker while `prompt()` is active (`INV-1`), refuse unknown TOML fields (`INV-2`), keep decisions single-owner (`INV-3`), report infra failures honestly (`INV-4`), cut a prompt only on silence or at the hard cap (`INV-9`), and block merges only on twice-failing `repro_cmd` facts (`INV-8`).
 - **One seam per PR:** Keep each branch and PR focused on one change; park unrelated discoveries in issues or follow-up branches.

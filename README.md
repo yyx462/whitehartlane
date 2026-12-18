@@ -139,6 +139,7 @@ One unified engine (`src/spur.ts`) supports four stage topologies executed seque
 `pr_review` (`src/review.ts`) is built on `runSpur` and tuned to keep token spend low:
 
 - **Configurable per call or Team Card:** `agent`, `model`, `fallback_models`, `effort` (`auto | low | medium | high`), `max_rounds`, `deadline_s`.
+- **`deadline_s` is a silence budget, not a wall clock (`INV-9`):** an ACP prompt (lens, spur unit, task or consult) is cut only after that long with no agent update — every update re-arms the watchdog — or at the hard cap of 4 × the budget. Review defaults by effort: `low` 180 s, `medium` 360 s, `high` 600 s; other runs default to 600 s.
 - **Auto-effort scaling:** `effort = "auto"` picks `"low"` (1 lens: `correctness`) when changed lines `<= 60`, and `"medium"` (2 lenses: `correctness` + `tests`) above that; `"high"` adds `architecture`.
 - **Delta diffs & empty-diff skip:** Empty diffs accept immediately (0 LLM calls); round 2+ diffs only `priorHead..HEAD`.
 - **Proof gate (`INV-8`):** `P0`/`P1` findings block **only** when their `repro_cmd` fails twice on HEAD; unproven findings stay advisory.
