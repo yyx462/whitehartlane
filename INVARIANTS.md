@@ -73,3 +73,15 @@ bug that escapes review adds an entry — that is the compounding trick
   "Method not found" to the only model call the runtime made —
   swallowed — so no asked-for model was ever set; 27 of 32 failed runs
   timed out mid-prompt).
+- **INV-11 Only a finished turn is an answer.** A prompt whose turn
+  ended on anything but `end_turn` (`cancelled`, `max_tokens`,
+  `refusal`) fails the unit; its text is never read as a result. The
+  one owner is `acpRuntime.prompt()` in `src/runtime.ts`; every
+  caller — `spur.ts`, `dispatcher.ts`, `consult.ts` — inherits it, and
+  the ladder treats it like any dead prompt (next rung, `INV-10`).
+  Test: a lens answering `cancelled` after streaming text rejects the
+  prompt, and a review whose two lenses are stopped mid-turn says
+  `error` and records no verdict (the r-c0f1b622 escape — two lenses
+  stopped at 76 s and 136 s, opencode answered `cancelled` with no
+  text, and the review recorded `accept` with 0 findings and published
+  a knowledge note).
