@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { appendFileSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import test from "node:test"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 
@@ -47,6 +47,42 @@ test("whl mcp exposes all 11 tools cleanly over real stdio transport", async () 
     const res = await client.callTool({ name: "team_list", arguments: {} })
     const parsed = JSON.parse((res.content as Array<{ text?: string }>)[0]?.text ?? "{}")
     assert.equal(parsed.teams.length, 3)
+  } finally {
+    await client.close().catch(() => {})
+    await transport.close().catch(() => {})
+    rmSync(whlHome, { recursive: true, force: true })
+  }
+})
+
+test("a server that outlived its own entry file stamps results as stale; an mtime-only touch does not (r-591852b3)", async () => {
+  const whlHome = mkdtempSync(join(tmpdir(), "whl-mcp-stale-"))
+  const entry = join(whlHome, "entry.mjs")
+  writeFileSync(entry, `await import(${JSON.stringify(pathToFileURL(resolve(rootDir, "bin", "whl.ts")).href)})\n`)
+  const transport = new StdioClientTransport({
+    command: "node",
+    args: ["--experimental-strip-types", entry, "mcp"],
+    env: { ...process.env, WHL_HOME: whlHome, WHL_TEAMS_DIR: resolve(rootDir, "teams") } as Record<string, string>,
+    stderr: "pipe",
+  })
+  const client = new Client({ name: "stale-test", version: "1.0.0" })
+  const call = async (name: string, args: Record<string, unknown>) =>
+    JSON.parse(((await client.callTool({ name, arguments: args })).content as Array<{ text?: string }>)[0]?.text ?? "{}")
+
+  try {
+    await client.connect(transport)
+    assert.equal((await call("team_list", {})).stale, undefined)
+
+    const touched = new Date(Date.now() + 3_600_000)
+    utimesSync(entry, touched, touched)
+    assert.equal((await call("team_list", {})).stale, undefined)
+
+    appendFileSync(entry, "// rebuilt\n")
+    const listed = await call("team_list", {})
+    assert.ok(Array.isArray(listed.teams))
+    assert.equal(typeof listed.stale, "string")
+    assert.ok(listed.stale.includes(entry))
+    assert.ok(listed.stale.includes("restart the whl MCP server"))
+    assert.ok((await call("team_poll", { msg_id: "m-missing" })).stale)
   } finally {
     await client.close().catch(() => {})
     await transport.close().catch(() => {})

@@ -36,7 +36,6 @@ export function parseTeamCard(tomlText: string, sourcePath: string): Omit<TeamRe
   if (typeof raw.agent !== "string" || !VALID_AGENTS.has(raw.agent)) {
     throw new Error(`${sourcePath}: "agent" must be one of ${[...VALID_AGENTS].join(", ")}`)
   }
-  const level = asLevel(raw.level, `${sourcePath}: "level"`)
   if (raw.effort !== undefined && (typeof raw.effort !== "string" || !VALID_EFFORT.has(raw.effort))) {
     throw new Error(`${sourcePath}: "effort" must be "low", "medium", or "high"`)
   }
@@ -63,7 +62,7 @@ export function parseTeamCard(tomlText: string, sourcePath: string): Omit<TeamRe
     kind: "static",
     description: raw.description.trim(),
     agent: raw.agent,
-    level,
+    level: asLevel(raw.level, `${sourcePath}: "level"`),
     effort: raw.effort as EffortLevel | undefined,
     max_rounds: raw.max_rounds as number | undefined,
     skills: asStringArray(raw.skills, "skills", sourcePath),

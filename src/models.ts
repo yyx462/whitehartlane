@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { parse as parseToml } from "smol-toml"
@@ -12,9 +12,8 @@ export type LadderWorker = { used: string[]; sessionId: string; prompt(text: str
 
 export const modelsPath = () => process.env.WHL_MODELS ?? join(homedir(), ".config", "whl", "models.toml")
 
-export function modelRefusal(where: string): string {
-  return `${where}: whl refuses direct model ids — name a level instead (thinking | simple); the ladders live in ${modelsPath()} (see: whl models)`
-}
+export const modelRefusal = (where: string): string =>
+  `${where}: whl refuses direct model ids — name a level instead (thinking | simple); the ladders live in ${modelsPath()} (see: whl models)`
 
 export function refuseDirectModels(value: unknown, where = "spec"): void {
   for (const [key, child] of Object.entries((value ?? {}) as object)) {
@@ -33,16 +32,12 @@ export const defaultLevel = (effort: EffortLevel): Level => (effort === "low" ? 
 
 export function parseModelsToml(tomlText: string, source = modelsPath()): ModelLadders {
   const raw = parseToml(tomlText) as Record<string, unknown>
-  for (const key of Object.keys(raw)) {
-    if (key !== "agents") throw new Error(`${source}: unknown section "${key}" — only [agents.<name>] tables live here`)
-  }
+  for (const key of Object.keys(raw)) if (key !== "agents") throw new Error(`${source}: unknown section "${key}" — only [agents.<name>] tables live here`)
   const agents = (raw.agents ?? {}) as Record<string, Record<string, unknown>>
   if (!Object.keys(agents).length) throw new Error(`${source}: no [agents.<name>] table — nothing can run`)
   const ladders: ModelLadders = {}
   for (const [agent, table] of Object.entries(agents)) {
-    for (const key of Object.keys(table)) {
-      if (!LEVELS.includes(key as Level)) throw new Error(`${source}: [agents.${agent}] has no "${key}" level — a level is ${LEVELS.join(" | ")}`)
-    }
+    for (const key of Object.keys(table)) if (!LEVELS.includes(key as Level)) throw new Error(`${source}: [agents.${agent}] has no "${key}" level — a level is ${LEVELS.join(" | ")}`)
     for (const level of LEVELS) {
       const order = table[level]
       if (!Array.isArray(order) || !order.length || order.some((m) => typeof m !== "string" || !m.trim())) {
@@ -55,13 +50,10 @@ export function parseModelsToml(tomlText: string, source = modelsPath()): ModelL
 }
 
 export function loadModels(path = modelsPath()): ModelLadders {
-  let text: string
-  try {
-    text = readFileSync(path, "utf8")
-  } catch {
+  if (!existsSync(path)) {
     throw new Error(`${path}: not found — whl refuses to pick a model on its own. Create it, one table per agent:\n  [agents.opencode]\n  thinking = ["provider/model", "provider/next-model"]\n  simple = ["provider/small-model"]\nor point WHL_MODELS at an existing file.`)
   }
-  return parseModelsToml(text, path)
+  return parseModelsToml(readFileSync(path, "utf8"), path)
 }
 
 export function agentLadders(agent: string): Record<Level, string[]> {
