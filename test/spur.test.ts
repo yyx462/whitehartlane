@@ -129,3 +129,83 @@ test("spur model fallback ladder switches on runtime start failure", async () =>
     rmSync(repo, { recursive: true, force: true })
   }
 })
+
+test("exchange parses markdown/case TO:/STOP:, avoids turn-0 brief doubling, and fails on max_turns without STOP", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-spur-ex-"))
+  const store = openStore(":memory:")
+  const seenPrompts: Record<string, string[]> = { a: [], b: [], c: [] }
+  const replies: Record<string, string[]> = {
+    a: ["Example:\n```txt\nSTOP: ignore me\n```\n**TO:B:** go to b", "Final\n`STOP:` all done"],
+    b: ["- **TO:c:** handoff to c"],
+    c: ["STOP: premature ignored\nTO:A: back to a"],
+  }
+  const fakeRt: AgentRuntime = {
+    async start(opts) {
+      const who = opts.brief.includes("MEMBER_A") ? "a" : opts.brief.includes("MEMBER_B") ? "b" : "c"
+      return {
+        sessionId: `s-${who}`,
+        sessionMode: "new",
+        async prompt(text) {
+          seenPrompts[who].push(text)
+          const next = replies[who].shift() ?? "TO:a: loop"
+          return { text: next, stopReason: "end_turn" }
+        },
+        async stop() {},
+      }
+    },
+  }
+  try {
+    const res = await runSpur(store, {
+      name: "ex-3",
+      agent: "opencode",
+      fallback_models: [],
+      effort: "medium",
+      max_rounds: 2,
+      slots: 3,
+      deadline_s: 10,
+      mode: "worktree",
+      roots: [],
+      stages: [{
+        id: "ex",
+        topology: "exchange",
+        preamble: "PREAMBLE",
+        max_turns: 6,
+        members: [
+          { name: "a", brief: "MEMBER_A", initiates: true },
+          { name: "b", brief: "MEMBER_B" },
+          { name: "c", brief: "MEMBER_C" },
+        ],
+      }],
+    }, { repo }, { runtimeFactory: () => fakeRt })
+    assert.equal(res.ok, true, res.reason)
+    assert.equal(seenPrompts.a[0], "PREAMBLE\n\nMEMBER_A")
+    assert.equal(seenPrompts.b.length, 1)
+    assert.equal(seenPrompts.c.length, 1)
+
+    const stallRes = await runSpur(store, {
+      name: "ex-stall",
+      agent: "opencode",
+      fallback_models: [],
+      effort: "medium",
+      max_rounds: 1,
+      slots: 2,
+      deadline_s: 10,
+      mode: "readonly",
+      roots: [],
+      stages: [{
+        id: "ex",
+        topology: "exchange",
+        max_turns: 2,
+        members: [
+          { name: "a", brief: "MEMBER_A", initiates: true },
+          { name: "b", brief: "MEMBER_B" },
+        ],
+      }],
+    }, { repo }, { runtimeFactory: () => fakeRt })
+    assert.equal(stallRes.ok, false)
+    assert.match(stallRes.reason ?? "", /max_turns/)
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})

@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { defaultJevRunner, evaluatePermission, parseJevNoulOutput } from "../src/permissions.ts"
+import { defaultJevRunner, evaluatePermission, parseJevNoulOutput, pickAcpOptionId } from "../src/permissions.ts"
 
 test("permissions enforce secrets, readonly mode, roots, and fail-closed jev", () => {
   const cwd = join(homedir(), "projects", "demo")
@@ -102,4 +102,10 @@ test("parseJevNoulOutput and defaultJevRunner speak jev noul --json contract", (
     else process.env.WHL_JEV_GATE = prevGate
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("pickAcpOptionId fails closed on deny when no reject option exists", () => {
+  const allowOnly = [{ optionId: "allow_once", kind: "allow_once" }]
+  assert.equal(pickAcpOptionId(allowOnly, "deny"), null)
+  assert.equal(pickAcpOptionId(allowOnly, "allow"), "allow_once")
 })

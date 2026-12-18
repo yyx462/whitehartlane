@@ -137,5 +137,5 @@ export function pickAcpOptionId(
     const match = options.find((o) => o.kind === kind)
     if (match) return match.optionId
   }
-  return options[0]?.optionId ?? null
+  return decision === "allow" ? (options[0]?.optionId ?? null) : null
 }
