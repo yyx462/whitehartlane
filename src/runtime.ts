@@ -212,6 +212,7 @@ export const acpRuntime: AgentRuntime = {
                 onAgentUpdate()
               }),
             ])
+            if (res.stopReason !== "end_turn") throw new Error(`ACP prompt ended with stopReason "${res.stopReason}"`)
             return { text: textChunks.join(""), stopReason: res.stopReason }
           } finally {
             onAgentUpdate = undefined

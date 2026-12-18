@@ -114,6 +114,13 @@ const agent = (conn) => ({
     } else if (text.includes("[TEST_STALL]")) {
       await thought()
       return new Promise(() => {})
+    } else if (text.includes("[TEST_CANCELLED]") || (process.argv.includes("--test-cancelled") && text.includes("Review the "))) {
+      // A lens stopped mid-turn: opencode answers stopReason "cancelled" after whatever text it had streamed.
+      await conn.sessionUpdate({
+        sessionId: params.sessionId,
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial" } },
+      })
+      return { stopReason: "cancelled" }
     }
 
     let reply = ""

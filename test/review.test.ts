@@ -115,3 +115,32 @@ test("pr-review enforces auto-effort, INV-8 proof gate, delta diff, round cap, a
     rmSync(repo, { recursive: true, force: true })
   }
 })
+
+test("a killed lens fails the review — it is never read as zero findings (r-c0f1b622)", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-rev-killed-"))
+  const store = openStore(":memory:")
+  try {
+    git(repo, ["init", "-b", "master"])
+    git(repo, ["config", "user.email", "test@example.com"])
+    git(repo, ["config", "user.name", "Test"])
+    writeFileSync(join(repo, "math.js"), "export const add = (a, b) => a + b\n")
+    git(repo, ["add", "."])
+    git(repo, ["commit", "-m", "init"])
+    git(repo, ["checkout", "-b", "feat-bug"])
+    writeFileSync(join(repo, "math.js"), "export const add = (a, b) => a - b\n")
+    git(repo, ["add", "."])
+    git(repo, ["commit", "-m", "buggy math"])
+
+    // Both lenses are stopped mid-turn on every rung of the ladder; opencode answers stopReason "cancelled" (seen live on SIGTERM).
+    const res = await runPrReview(store, {
+      repo, base: "master", agent: "custom", command: ["node", fakeAgentPath, "--test-cancelled"], effort: "medium", max_rounds: 1,
+    }, { runtimeFactory: () => acpRuntime })
+    assert.equal(res.verdict, "error")
+    assert.match(res.reason ?? "", /stopReason "cancelled"/)
+    assert.deepEqual(res.modelsUsed, ["big/one", "big/two"], "a dead prompt moves to the next rung (INV-10)")
+    assert.ok(!store.listEvents(res.runId).some((e) => e.kind === "review_meta"), "no verdict is recorded for a review no lens answered")
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})

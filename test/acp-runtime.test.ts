@@ -97,3 +97,15 @@ test("a model the agent rejects is a start failure, and an agent that cannot set
     rmSync(cwd, { recursive: true, force: true })
   }
 })
+
+test("a turn that did not end normally is not an answer (r-c0f1b622): stopReason cancelled rejects instead of returning text", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "whl-acp-cancelled-"))
+  let sess: LiveSession | undefined
+  try {
+    sess = await acpRuntime.start({ agent: "custom", command: ["node", fakeAgentPath], cwd, mode: "readonly", allowedRoots: [], brief: "cancelled test" })
+    await assert.rejects(sess.prompt("[TEST_CANCELLED] review"), /ACP prompt ended with stopReason "cancelled"/)
+  } finally {
+    await sess?.stop().catch(() => {})
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
