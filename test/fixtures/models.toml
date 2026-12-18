@@ -1,0 +1,7 @@
+[agents.custom]
+thinking = ["big/one", "big/two"]
+simple = ["cheap/flash", "cheap/two"]
+
+[agents.opencode]
+thinking = ["zhipuai-coding-plan/glm-5.4", "opencode-go/glm-5.4"]
+simple = ["zhipuai-coding-plan/glm-5.3-flash", "opencode-go/glm-5.3-flash"]

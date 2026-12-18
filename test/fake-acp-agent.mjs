@@ -30,7 +30,9 @@ const agent = (conn) => ({
     sessions.set(sessionId, { cwd: params.cwd, history: [...(orig?.history ?? ["prior"])] })
     return { sessionId }
   },
-  async unstable_setSessionModel() {
+  async unstable_setSessionModel(params) {
+    if (process.argv.includes("--no-model-support")) throw acp.RequestError.methodNotFound("session/set_model")
+    if (String(params.modelId).startsWith("bad/")) throw acp.RequestError.invalidParams(undefined, `model not found: ${params.modelId}`)
     return {}
   },
   async authenticate() {

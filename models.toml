@@ -1,0 +1,47 @@
+# whl model ladders — the SEED. Copy it to ~/.config/whl/models.toml (or point $WHL_MODELS at a file) and edit the orders.
+# whl reads ONE file at run time and never a model id from a caller: a run names a level (thinking | simple) and each
+# level is walked top-down — a rung that fails to start, or whose prompt dies, is skipped for the next rung.
+# Both levels are required per agent; first choice first. Ids are the agent's own (opencode: `opencode models`).
+# [unverified] = the id was not confirmed against that agent's own catalog on the machine this seed was written on.
+
+[agents.opencode]
+thinking = [
+  "zhipuai-coding-plan/glm-5.4",  # the owner's opencode default
+  "zai-coding-plan/glm-5.4",      # same model, second quota pool
+  "opencode-go/glm-5.4",          # same model, third pool
+  "zhipuai-coding-plan/glm-5.3",  # previous full-size model
+  "xai/grok-4.7",                 # a different family, for when the GLM pools are all down
+]
+simple = [
+  "zhipuai-coding-plan/glm-5.3-flash",
+  "zai-coding-plan/glm-5.3-flash",
+  "opencode-go/glm-5.3-flash",
+  "zhipuai-coding-plan/glm-5.3",  # one step up when every flash rung is down
+]
+
+[agents.pi]
+thinking = ["zai-coding-cn/glm-5.4", "anthropic/claude-sonnet-5-5", "xai/grok-4.7"]
+simple = ["zai-coding-cn/glm-5.3-flash", "anthropic/claude-haiku-5-5", "xai/grok-4.3"]
+
+[agents.agy]
+# neon / carbon / hydrogen tiers are a guess — reorder once a dry run tells you which is the heavy model
+thinking = ["gemini-4-carbon-high", "claude-opus-5-5-high", "gemini-4-neon-high"]
+simple = ["gemini-4-neon-low", "claude-sonnet-5-5-low"]
+
+[agents.codex]
+thinking = ["gpt-6-luna", "gpt-5.6-luna"]
+simple = ["gpt-5.6-luna", "gpt-5.6-terra"]  # terra is hidden in `codex debug models` [unverified]
+
+[agents.claude]
+thinking = ["opus", "sonnet"]
+simple = ["haiku", "sonnet"]
+
+[agents.grok]
+# ids taken from the xai catalog; `grok` takes -m <MODEL> but prints no catalog of its own [unverified]
+thinking = ["grok-4.7", "grok-4.6"]
+simple = ["grok-4.3"]
+
+[agents.custom]
+# applied over ACP only; with --show / --keep a custom command runs exactly as written
+thinking = ["zhipuai-coding-plan/glm-5.4", "opencode-go/glm-5.4"]
+simple = ["zhipuai-coding-plan/glm-5.3-flash", "opencode-go/glm-5.3-flash"]

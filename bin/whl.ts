@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto"
 import { resolve } from "node:path"
 import { consultSession } from "../src/consult.ts"
 import { dispatchTask } from "../src/dispatcher.ts"
+import { loadModels, modelRefusal, type Level } from "../src/models.ts"
 import { startStdioMcpServer } from "../src/mcp.ts"
 import { runPrReview } from "../src/review.ts"
 import { runSpur } from "../src/spur.ts"
@@ -19,16 +20,25 @@ function usage(): string {
     "Usage:",
     "  whl mcp                                  Start stdio MCP server",
     "  whl teams                                Sync and list static + live teams",
-    "  whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--model <m>] [--mode readonly|worktree] [--file <p>...] [--show] [--keep] [--async]",
+    "  whl models                               Print the model ladders whl may use (per agent: thinking, simple)",
+    "  whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--level thinking|simple] [--mode readonly|worktree] [--file <p>...] [--show] [--keep] [--async]",
     "  whl status [id]                          Show recent messages/runs or one message detail",
     "  whl consult <team> <question> [--skip-cache]",
-    "  whl spur <file> [--repo <dir>] [--model <m>] [--effort low|medium|high] [--max-rounds N] [--slots N]",
-    "  whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--model <m>] [--effort low|medium|high|auto] [--max-rounds N]",
+    "  whl spur <file> [--repo <dir>] [--level thinking|simple] [--effort low|medium|high] [--max-rounds N] [--slots N]",
+    "  whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--level thinking|simple] [--effort low|medium|high|auto] [--max-rounds N]",
     "  whl diff <id> [--stat] [--base <ref>]    Show worktree diff for a run or message",
     "  whl reap [<id> | --all] [--force]        Remove finished whl worktree(s)",
     "  whl knowledge search <query> [--repo <dir>]",
     "  whl knowledge add --topic <t> --repo <r> --body <b>",
     "  whl --version | -v",
+    "",
+    "Models:",
+    "  whl never takes a model id: --model, model =, fallback_models = are refused. A run names a LEVEL instead —",
+    "  thinking (large model) or simple (small model); default: simple at effort low, else thinking.",
+    "  Each level is an ordered ladder per agent in ~/.config/whl/models.toml (or $WHL_MODELS), printed by `whl models`;",
+    "  --agent <a> must name a table there. A model that fails to start, or whose prompt dies, is skipped for the next rung",
+    "  automatically (a model_fallback event); when every rung fails the reason lists them — fix or reorder the ladder and",
+    "  rerun the same command. `whl status <runId>` shows the model each unit ran on.",
   ].join("\n")
 }
 
@@ -56,6 +66,8 @@ async function main() {
     console.log(usage())
     return
   }
+  if (args.includes("--model")) { console.error(modelRefusal("--model")); process.exitCode = 2; return }
+  if (cmd === "models") return console.log(JSON.stringify(loadModels(), null, 2))
 
   const store = openStore()
   try {
@@ -79,7 +91,7 @@ async function main() {
     if (cmd === "ask") {
       const [, to, goal, ...rest] = args
       if (!to || !goal) {
-        console.error("Usage: whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--model <m>] [--mode readonly|worktree] [--file <p>...] [--show] [--keep] [--async]")
+        console.error("Usage: whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--level thinking|simple] [--mode readonly|worktree] [--file <p>...] [--show] [--keep] [--async]")
         process.exitCode = 2
         return
       }
@@ -89,7 +101,7 @@ async function main() {
         goal,
         repo: resolve(takeOpt(rest, "--repo") ?? process.cwd()),
         cwd: cwdOpt ? resolve(cwdOpt) : undefined,
-        model: takeOpt(rest, "--model"),
+        level: takeOpt(rest, "--level") as Level | undefined,
         mode: takeOpt(rest, "--mode") as "readonly" | "worktree" | undefined,
         files: takeMulti(rest, "--file"),
         show: rest.includes("--show"),
@@ -151,7 +163,7 @@ async function main() {
       if (!file) { console.error("Usage: whl spur <file> [--repo <dir>] ..."); process.exitCode = 2; return }
       const res = await runSpur(store, resolve(file), {
         repo: resolve(takeOpt(rest, "--repo") ?? process.cwd()),
-        model: takeOpt(rest, "--model"),
+        level: takeOpt(rest, "--level") as Level | undefined,
         effort: takeOpt(rest, "--effort") as EffortLevel | undefined,
         max_rounds: takeOpt(rest, "--max-rounds") ? Number(takeOpt(rest, "--max-rounds")) : undefined,
         slots: takeOpt(rest, "--slots") ? Number(takeOpt(rest, "--slots")) : undefined,
@@ -166,7 +178,7 @@ async function main() {
         repo: resolve(takeOpt(rest, "--repo") ?? process.cwd()),
         base: takeOpt(rest, "--base"),
         agent: takeOpt(rest, "--agent"),
-        model: takeOpt(rest, "--model"),
+        level: takeOpt(rest, "--level") as Level | undefined,
         effort: takeOpt(rest, "--effort") as EffortLevel | "auto" | undefined,
         max_rounds: takeOpt(rest, "--max-rounds") ? Number(takeOpt(rest, "--max-rounds")) : undefined,
       })

@@ -4,10 +4,15 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod"
 import { consultSession, type ConsultDeps } from "./consult.ts"
 import { dispatchTask, type DispatchDeps } from "./dispatcher.ts"
+import { LEVELS } from "./models.ts"
 import { runPrReview, type ReviewDeps } from "./review.ts"
 import { runSpur, type SpurDeps, type SpurSpec } from "./spur.ts"
 import type { Store } from "./store.ts"
 import { diffWorktree, reapAllWorktrees, reapWorktree } from "./worktree.ts"
+
+const LEVEL = z.enum(LEVELS).optional().describe('model tier — "thinking" (large model) or "simple" (small model); default: simple at effort low, else thinking')
+const NO_MODEL = z.string().optional().describe("REFUSED: whl never takes a model id — pass level instead (ladders live in ~/.config/whl/models.toml; see: whl models)")
+const NO_LADDER = z.array(z.string()).optional().describe("REFUSED: the ladder is global (~/.config/whl/models.toml) — drop this argument")
 
 function jsonText(data: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] }
@@ -67,7 +72,8 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
         goal: z.string().min(1),
         repo: z.string().min(1),
         cwd: z.string().optional(),
-        model: z.string().optional(),
+        level: LEVEL,
+        model: NO_MODEL,
         mode: z.enum(["readonly", "worktree"]).optional(),
         files: z.array(z.string()).optional(),
         constraints: z.array(z.string()).optional(),
@@ -156,8 +162,9 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
         spur_path: z.string().optional(),
         spec: z.record(z.unknown()).optional(),
         repo: z.string().min(1),
-        model: z.string().optional(),
-        fallback_models: z.array(z.string()).optional(),
+        level: LEVEL,
+        model: NO_MODEL,
+        fallback_models: NO_LADDER,
         effort: z.enum(["low", "medium", "high"]).optional(),
         max_rounds: z.number().int().min(1).optional(),
         slots: z.number().int().min(1).optional(),
@@ -179,8 +186,9 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
         repo: z.string().min(1),
         base: z.string().optional(),
         agent: z.string().optional(),
-        model: z.string().optional(),
-        fallback_models: z.array(z.string()).optional(),
+        level: LEVEL,
+        model: NO_MODEL,
+        fallback_models: NO_LADDER,
         effort: z.enum(["low", "medium", "high", "auto"]).optional(),
         max_rounds: z.number().int().min(1).optional(),
         deadline_s: z.number().int().min(10).optional(),

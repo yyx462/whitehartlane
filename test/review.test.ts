@@ -13,6 +13,7 @@ import { acpRuntime } from "../src/runtime.ts"
 import { openStore } from "../src/store.ts"
 
 const fakeAgentPath = resolve(dirname(fileURLToPath(import.meta.url)), "fake-acp-agent.mjs")
+process.env.WHL_MODELS = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures", "models.toml")
 
 function git(cwd: string, args: string[]) {
   execFileSync("git", args, { cwd, stdio: "ignore" })
@@ -46,6 +47,7 @@ test("pr-review enforces auto-effort, INV-8 proof gate, delta diff, round cap, a
     assert.equal(rUnproven.effort, "low")
     assert.equal(rUnproven.verdict, "accept")
     assert.equal(rUnproven.advisory.length, 1)
+    assert.deepEqual(rUnproven.modelsUsed, ["cheap/flash"], "effort low reviews on the simple ladder")
 
     // New commit with proven P1 -> reject
     writeFileSync(join(repo, "math.js"), "export const add = (a, b) => a - b // [TEST_REVIEW_PROVEN]\n")
@@ -60,6 +62,7 @@ test("pr-review enforces auto-effort, INV-8 proof gate, delta diff, round cap, a
     assert.equal(rProven.verdict, "reject")
     assert.equal(rProven.blocking.length, 1)
     assert.equal(rProven.blocking[0].proof_status, "proven")
+    assert.deepEqual(rProven.modelsUsed, ["big/one"], "effort high reviews on the thinking ladder")
 
     // Next round hits max_rounds = 1 cap with 0 LLM calls + Decision Gate notify
     const rCap = await runPrReview(store, {
@@ -68,6 +71,7 @@ test("pr-review enforces auto-effort, INV-8 proof gate, delta diff, round cap, a
       notify: (title) => { notices.push(title); return true },
     })
     assert.equal(rCap.verdict, "round_cap_reached")
+    assert.equal(rCap.modelsUsed.length, 0)
     assert.equal(notices.length, 1)
 
     // MCP pr_review + spur_run smoke
@@ -81,12 +85,29 @@ test("pr-review enforces auto-effort, INV-8 proof gate, delta diff, round cap, a
         repo,
         spec: {
           name: "mcp-spur", agent: "custom", command: ["node", fakeAgentPath],
-          fallback_models: [], effort: "low", max_rounds: 1, slots: 1, deadline_s: 10, mode: "readonly", roots: [],
+          effort: "low", max_rounds: 1, slots: 1, deadline_s: 10, mode: "readonly", roots: [],
           stages: [{ id: "g", topology: "gate", run: "echo ok" }],
         },
       },
     })).content[0].text ?? "{}")
     assert.equal(mcpSpur.ok, true)
+
+    // A model id passed to either door is refused before a session starts
+    const direct = await client.callTool({
+      name: "pr_review",
+      arguments: { repo, agent: "custom", command: ["node", fakeAgentPath], model: "zhipuai-coding-plan/glm-5.3" },
+    }) as { isError?: boolean; content: Array<{ text?: string }> }
+    assert.equal(direct.isError, true)
+    assert.match(direct.content[0].text ?? "", /pr_review\.model: whl refuses direct model ids/)
+    const inline = await client.callTool({
+      name: "spur_run",
+      arguments: {
+        repo,
+        spec: { name: "pinned", agent: "custom", model: "zhipuai-coding-plan/glm-5.3", stages: [{ id: "g", topology: "gate", run: "echo ok" }] },
+      },
+    }) as { isError?: boolean; content: Array<{ text?: string }> }
+    assert.equal(inline.isError, true)
+    assert.match(inline.content[0].text ?? "", /spec\.model: whl refuses direct model ids/)
     await client.close()
     await server.close()
   } finally {

@@ -76,3 +76,24 @@ test("acpRuntime handles initialize, permission gating, streaming, loadSession, 
     rmSync(cwd, { recursive: true, force: true })
   }
 })
+
+test("a model the agent rejects is a start failure, and an agent that cannot set a model never starts a session", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "whl-acp-model-"))
+  const base = { agent: "custom", cwd, mode: "readonly" as const, allowedRoots: [], brief: "model test" }
+  let ok: LiveSession | undefined
+  try {
+    await assert.rejects(
+      acpRuntime.start({ ...base, command: ["node", fakeAgentPath], model: "bad/model" }),
+      /ACP start failed for custom: Invalid params: model not found: bad\/model/,
+    )
+    await assert.rejects(
+      acpRuntime.start({ ...base, command: ["node", fakeAgentPath, "--no-model-support"], model: "big/one" }),
+      /cannot set model "big\/one": this agent has neither session\/set_config_option nor session\/set_model/,
+    )
+    ok = await acpRuntime.start({ ...base, command: ["node", fakeAgentPath], model: "big/two" })
+    assert.equal((await ok.prompt("hi")).text, "echo:hi;turns:1")
+  } finally {
+    await ok?.stop().catch(() => {})
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})

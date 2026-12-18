@@ -20,23 +20,24 @@ and deterministic **`jev` permission gates**.
 | --- | --- |
 | `team_list` | Discover static Team Cards (`~/.config/whl/teams/*.toml`) and live exposed sessions |
 | `team_expose` | Expose your live session on the Blackboard so other agents can find or consult you |
-| `team_ask` | Hand off a bounded task (`mode = "readonly" | "worktree"`, `hop_count <= 3`, optional `wait`) |
+| `team_ask` | Hand off a bounded task (`mode = "readonly" | "worktree"`, `hop_count <= 3`, `level = "thinking" | "simple"`, optional `wait`) |
 | `team_poll` | Check status and result branch/text for an async `team_ask` message |
 | `session_consult` | Ask shared FTS5 knowledge notes first, or fork (`acp-fork`) a pro session read-only |
 | `knowledge_publish` | Save a short repo/commit-tagged insight from a pro session into FTS5 |
 | `knowledge_search` | Search shared knowledge notes across sessions |
 | `spur_run` | Run a declarative 4-topology Spur (`gate`, `solo`, `parallel`, `exchange`) |
-| `pr_review` | Run smart, cheap PR review (`effort = auto|low|medium|high`, `model`, `fallback_models`, `max_rounds`, delta diff, `INV-8` proof gate) |
+| `pr_review` | Run smart, cheap PR review (`effort = auto|low|medium|high`, `level`, `max_rounds`, delta diff, `INV-8` proof gate) |
 
 ## CLI Doors
 
 ```bash
 whl mcp                                  # stdio MCP server
 whl teams                                # sync & list static + live teams
-whl ask <team> "<goal>" [--repo <dir>] [--mode readonly|worktree] [--file <p>...] [--show] [--async]
+whl models                               # print the model ladders whl may use (per agent: thinking, simple)
+whl ask <team> "<goal>" [--repo <dir>] [--mode readonly|worktree] [--level thinking|simple] [--file <p>...] [--show] [--async]
 whl consult <team> "<question>" [--skip-cache]
-whl spur <file.toml> [--repo <dir>] [--model <m>] [--effort low|medium|high] [--max-rounds N] [--slots N]
-whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--model <m>] [--effort low|medium|high|auto] [--max-rounds N]
+whl spur <file.toml> [--repo <dir>] [--level thinking|simple] [--effort low|medium|high] [--max-rounds N] [--slots N]
+whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--level thinking|simple] [--effort low|medium|high|auto] [--max-rounds N]
 whl status [id]
 whl knowledge search "<query>" [--repo <dir>]
 whl knowledge add --topic <t> --repo <r> --body <b>
@@ -44,6 +45,7 @@ whl knowledge add --topic <t> --repo <r> --body <b>
 
 ## Hard Rules
 
+- **Never name a model:** `model`, `fallback_models`, and `--model` are refused. Pass `level` (`"thinking"` for a large model, `"simple"` for a small one; default `simple` at effort `low`). The ordered ladders live in `~/.config/whl/models.toml` and whl walks them by itself — a model that fails is skipped for the next rung. When a run fails with `all N <level> models failed`, run `whl models`, fix or reorder that ladder, and rerun the same command; `whl status <runId>` shows the model each unit ran on.
 - **Local stays isolated:** Writing tasks (`mode = "worktree"`) always allocate a dedicated `gwt` worktree (`whl-<runId>`); never two writers on one tree.
 - **Consults stay read-only:** `session_consult` always opens in strict `readonly` mode and prefers ACP `session/fork` so the pro session's thread is never polluted.
 - **No infinite loops:** `MAX_HOPS = 3` on `team_ask` and `max_rounds` on `pr_review` pause cleanly and alert the human via `notify` Decision Gate.

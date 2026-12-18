@@ -2,13 +2,14 @@ import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { parse as parseToml } from "smol-toml"
+import { asLevel, refuseDirectModels, type Level } from "./models.ts"
 import type { EffortLevel, RunMode, Store, TeamRecord } from "./store.ts"
 
 const VALID_NAME = /^[a-z][a-z0-9_-]{0,31}$/
-const VALID_AGENTS = new Set(["opencode", "claude", "codex", "gemini", "pi", "grok", "custom"])
+const VALID_AGENTS = new Set(["opencode", "claude", "codex", "gemini", "pi", "grok", "agy", "custom"])
 const VALID_EFFORT = new Set(["low", "medium", "high"])
 const ALLOWED_KEYS = new Set([
-  "name", "description", "agent", "model", "fallback_models", "effort", "max_rounds",
+  "name", "description", "agent", "level", "effort", "max_rounds",
   "skills", "roots", "mode", "spur", "command",
 ])
 
@@ -22,6 +23,7 @@ function asStringArray(val: unknown, field: string, source: string): string[] {
 
 export function parseTeamCard(tomlText: string, sourcePath: string): Omit<TeamRecord, "updated_at"> {
   const raw = parseToml(tomlText) as Record<string, unknown>
+  refuseDirectModels(raw, sourcePath)
   for (const key of Object.keys(raw)) {
     if (!ALLOWED_KEYS.has(key)) throw new Error(`${sourcePath}: unknown field "${key}"`)
   }
@@ -34,9 +36,7 @@ export function parseTeamCard(tomlText: string, sourcePath: string): Omit<TeamRe
   if (typeof raw.agent !== "string" || !VALID_AGENTS.has(raw.agent)) {
     throw new Error(`${sourcePath}: "agent" must be one of ${[...VALID_AGENTS].join(", ")}`)
   }
-  if (raw.model !== undefined && typeof raw.model !== "string") {
-    throw new Error(`${sourcePath}: "model" must be a string`)
-  }
+  const level = asLevel(raw.level, `${sourcePath}: "level"`)
   if (raw.effort !== undefined && (typeof raw.effort !== "string" || !VALID_EFFORT.has(raw.effort))) {
     throw new Error(`${sourcePath}: "effort" must be "low", "medium", or "high"`)
   }
@@ -63,8 +63,7 @@ export function parseTeamCard(tomlText: string, sourcePath: string): Omit<TeamRe
     kind: "static",
     description: raw.description.trim(),
     agent: raw.agent,
-    model: raw.model as string | undefined,
-    fallback_models: asStringArray(raw.fallback_models, "fallback_models", sourcePath),
+    level,
     effort: raw.effort as EffortLevel | undefined,
     max_rounds: raw.max_rounds as number | undefined,
     skills: asStringArray(raw.skills, "skills", sourcePath),

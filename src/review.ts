@@ -4,6 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { defaultNotify, type NotifyFn } from "./notify.ts"
+import { asLevel, defaultLevel, refuseDirectModels, type Level } from "./models.ts"
 import { runShell, runSpur, type SpurDeps, type SpurSpec } from "./spur.ts"
 import type { EffortLevel, Store } from "./store.ts"
 
@@ -22,8 +23,7 @@ export type ReviewRequest = {
   repo: string
   base?: string
   agent?: string
-  model?: string
-  fallback_models?: string[]
+  level?: Level
   effort?: EffortLevel | "auto"
   max_rounds?: number
   deadline_s?: number
@@ -36,7 +36,7 @@ export type ReviewResult = {
   round: number
   maxRounds: number
   effort: EffortLevel
-  model?: string
+  modelsUsed: string[]
   diffMode: "full" | "delta"
   changedLines: number
   blocking: ReviewFinding[]
@@ -92,10 +92,9 @@ function extractFindings(lens: string, raw: string): ReviewFinding[] {
 
 export async function runPrReview(store: Store, req: ReviewRequest, deps: ReviewDeps = {}): Promise<ReviewResult> {
   const repo = resolve(req.repo)
+  refuseDirectModels(req, "pr_review")
   const teamCard = store.getTeam("pr-review")
   const agent = req.agent ?? teamCard?.agent ?? "opencode"
-  const model = req.model === "default" ? undefined : (req.model ?? teamCard?.model)
-  const fallbackModels = req.fallback_models ?? (model ? teamCard?.fallback_models ?? [] : [])
   const maxRounds = Math.max(1, req.max_rounds ?? teamCard?.max_rounds ?? 2)
 
   const branch = git(repo, ["rev-parse", "--abbrev-ref", "HEAD"])
@@ -115,7 +114,7 @@ export async function runPrReview(store: Store, req: ReviewRequest, deps: Review
     store.createRun({ id: runId, kind: "review", team: "pr-review", agent, cwd: repo, status: "round_cap_reached", summary: `Cap ${maxRounds} reached on ${branch}` })
     store.appendEvent(runId, "review_meta", { branch, headSha, base, verdict: "round_cap_reached", round, maxRounds })
     ;(deps.notify ?? defaultNotify)("whl pr-review: round cap", `${branch} reached ${maxRounds} rejected rounds`, `whl:review-cap:${repo}:${branch}`)
-    return { ok: false, verdict: "round_cap_reached", round, maxRounds, effort: "low", model, diffMode: "full", changedLines: 0, blocking: [], advisory: [], runId, reason: `Round cap (${maxRounds}) reached` }
+    return { ok: false, verdict: "round_cap_reached", round, maxRounds, effort: "low", modelsUsed: [], diffMode: "full", changedLines: 0, blocking: [], advisory: [], runId, reason: `Round cap (${maxRounds}) reached` }
   }
 
   const lastMeta = priorMetas[0]
@@ -135,12 +134,13 @@ export async function runPrReview(store: Store, req: ReviewRequest, deps: Review
   const changedLines = countChangedLines(diff)
   const reqEffort = req.effort ?? teamCard?.effort ?? "auto"
   const effort: EffortLevel = reqEffort === "auto" ? (changedLines <= 60 ? "low" : "medium") : reqEffort
+  const level = asLevel(req.level, "pr_review level") ?? asLevel(teamCard?.level, "pr-review card level") ?? defaultLevel(effort)
 
   if (changedLines === 0) {
     const runId = `r-${randomBytes(4).toString("hex")}`
     store.createRun({ id: runId, kind: "review", team: "pr-review", agent, cwd: repo, status: "done", summary: "empty-diff accept" })
     store.appendEvent(runId, "review_meta", { branch, headSha, base, verdict: "accept", effort, round, changedLines: 0 })
-    return { ok: true, verdict: "accept", round, maxRounds, effort, model, diffMode, changedLines: 0, blocking: [], advisory: [], runId, reason: "empty-diff" }
+    return { ok: true, verdict: "accept", round, maxRounds, effort, modelsUsed: [], diffMode, changedLines: 0, blocking: [], advisory: [], runId, reason: "empty-diff" }
   }
 
   const runDir = join(tmpdir(), `whl-rev-${randomBytes(4).toString("hex")}`)
@@ -163,8 +163,7 @@ export async function runPrReview(store: Store, req: ReviewRequest, deps: Review
   const spec: SpurSpec = {
     name: "pr-review",
     agent,
-    model,
-    fallback_models: fallbackModels,
+    level,
     effort,
     max_rounds: maxRounds,
     slots: 3,
@@ -185,9 +184,9 @@ export async function runPrReview(store: Store, req: ReviewRequest, deps: Review
   }
 
   try {
-    const spurRes = await runSpur(store, spec, { repo, effort, model, fallback_models: fallbackModels, runDir, runKind: "review", team: "pr-review" }, deps)
+    const spurRes = await runSpur(store, spec, { repo, effort, level, runDir, runKind: "review", team: "pr-review" }, deps)
     if (!spurRes.ok) {
-      return { ok: false, verdict: "error", round, maxRounds, effort, model: spurRes.modelUsed ?? model, diffMode, changedLines, blocking: [], advisory: [], runId: spurRes.runId, reason: spurRes.reason }
+      return { ok: false, verdict: "error", round, maxRounds, effort, modelsUsed: spurRes.modelsUsed, diffMode, changedLines, blocking: [], advisory: [], runId: spurRes.runId, reason: spurRes.reason }
     }
 
     const seen = new Set<string>()
@@ -214,7 +213,7 @@ export async function runPrReview(store: Store, req: ReviewRequest, deps: Review
     }
 
     const verdict: "accept" | "reject" = blocking.length > 0 ? "reject" : "accept"
-    store.appendEvent(spurRes.runId, "review_meta", { branch, headSha, base, verdict, effort, model: spurRes.modelUsed ?? model, round, changedLines, blockingCount: blocking.length, advisoryCount: advisory.length })
+    store.appendEvent(spurRes.runId, "review_meta", { branch, headSha, base, verdict, effort, models: spurRes.modelsUsed, round, changedLines, blockingCount: blocking.length, advisoryCount: advisory.length })
     store.publishKnowledge({
       id: `k-${randomBytes(4).toString("hex")}`,
       repo,
@@ -224,7 +223,7 @@ export async function runPrReview(store: Store, req: ReviewRequest, deps: Review
       body: `verdict=${verdict} effort=${effort} blocking=${blocking.length} advisory=${advisory.length}. ${blocking.map((b) => b.claim).join(" | ")}`.trim(),
     })
 
-    return { ok: true, verdict, round, maxRounds, effort, model: spurRes.modelUsed ?? model, diffMode, changedLines, blocking, advisory, runId: spurRes.runId }
+    return { ok: true, verdict, round, maxRounds, effort, modelsUsed: spurRes.modelsUsed, diffMode, changedLines, blocking, advisory, runId: spurRes.runId }
   } finally {
     rmSync(runDir, { recursive: true, force: true })
   }
