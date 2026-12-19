@@ -40,9 +40,7 @@ export function parseModelsToml(tomlText: string, source = modelsPath()): ModelL
     for (const key of Object.keys(table)) if (!LEVELS.includes(key as Level)) throw new Error(`${source}: [agents.${agent}] has no "${key}" level — a level is ${LEVELS.join(" | ")}`)
     for (const level of LEVELS) {
       const order = table[level]
-      if (!Array.isArray(order) || !order.length || order.some((m) => typeof m !== "string" || !m.trim())) {
-        throw new Error(`${source}: [agents.${agent}] ${level} must be a non-empty array of model ids, first choice first`)
-      }
+      if (!Array.isArray(order) || !order.length || order.some((m) => typeof m !== "string" || !m.trim())) throw new Error(`${source}: [agents.${agent}] ${level} must be a non-empty array of model ids, first choice first`)
       ;(ladders[agent] ??= { thinking: [], simple: [] })[level] = order as string[]
     }
   }
@@ -50,9 +48,7 @@ export function parseModelsToml(tomlText: string, source = modelsPath()): ModelL
 }
 
 export function loadModels(path = modelsPath()): ModelLadders {
-  if (!existsSync(path)) {
-    throw new Error(`${path}: not found — whl refuses to pick a model on its own. Create it, one table per agent:\n  [agents.opencode]\n  thinking = ["provider/model", "provider/next-model"]\n  simple = ["provider/small-model"]\nor point WHL_MODELS at an existing file.`)
-  }
+  if (!existsSync(path)) throw new Error(`${path}: not found — whl refuses to pick a model on its own. Create it, one table per agent:\n  [agents.opencode]\n  thinking = ["provider/model", "provider/next-model"]\n  simple = ["provider/small-model"]\nor point WHL_MODELS at an existing file.`)
   return parseModelsToml(readFileSync(path, "utf8"), path)
 }
 
@@ -104,10 +100,6 @@ export function ladderWorker(runtime: AgentRuntime, opts: Omit<StartSessionOpts,
         }
       }
     },
-    async stop() {
-      const sess = current?.sess
-      current = undefined
-      await sess?.stop().catch(() => {})
-    },
+    async stop() { const sess = current?.sess; current = undefined; await sess?.stop().catch(() => {}) },
   }
 }
