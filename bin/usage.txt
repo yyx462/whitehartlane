@@ -1,0 +1,22 @@
+
+Usage:
+  whl mcp                                  Start stdio MCP server
+  whl teams                                Sync and list static + live teams
+  whl models                               Print the model ladders whl may use (per agent: thinking, simple)
+  whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--level thinking|simple] [--mode readonly|worktree] [--file <p>...] [--show] [--keep] [--async]
+  whl status [id]                          Show recent messages/runs or one message detail
+  whl consult <team> <question> [--skip-cache]
+  whl spur <file> [--repo <dir>] [--level thinking|simple] [--effort low|medium|high] [--max-rounds N] [--slots N]
+  whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--level thinking|simple] [--effort low|medium|high|auto] [--max-rounds N]
+  whl diff <id> [--stat] [--base <ref>]    Show worktree diff for a run or message
+  whl reap [<id> | --all] [--force]        Remove finished whl worktree(s)
+  whl knowledge search <query> [--repo <dir>]
+  whl knowledge add --topic <t> --repo <r> --body <b>
+  whl --version | -v
+
+Models: whl never takes a model id — --model, model =, fallback_models = are refused. A run names a LEVEL instead:
+  thinking (large model) or simple (small model); default: simple at effort low, else thinking.
+  Each level is an ordered ladder per agent in ~/.config/whl/models.toml (or $WHL_MODELS), printed by `whl models`;
+  --agent <a> must name a table there. A model that fails to start, or whose prompt dies, is skipped for the next rung
+  automatically (a model_fallback event); when every rung fails the reason lists them — fix or reorder the ladder and
+  rerun the same command. `whl status <runId>` shows the model each unit ran on.

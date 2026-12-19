@@ -1,5 +1,6 @@
 #!/usr/bin/env -S node --experimental-strip-types
 import { randomBytes } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { consultSession } from "../src/consult.ts"
 import { dispatchTask } from "../src/dispatcher.ts"
@@ -13,33 +14,8 @@ import { diffWorktree, reapAllWorktrees, reapWorktree } from "../src/worktree.ts
 
 const VERSION = "2.0.0-alpha.1"
 
-function usage(): string {
-  return [
-    `whl ${VERSION} — slim multi-agent wrapper (ACP + MCP + SQLite Blackboard)`,
-    "",
-    "Usage:",
-    "  whl mcp                                  Start stdio MCP server",
-    "  whl teams                                Sync and list static + live teams",
-    "  whl models                               Print the model ladders whl may use (per agent: thinking, simple)",
-    "  whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--level thinking|simple] [--mode readonly|worktree] [--file <p>...] [--show] [--keep] [--async]",
-    "  whl status [id]                          Show recent messages/runs or one message detail",
-    "  whl consult <team> <question> [--skip-cache]",
-    "  whl spur <file> [--repo <dir>] [--level thinking|simple] [--effort low|medium|high] [--max-rounds N] [--slots N]",
-    "  whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--level thinking|simple] [--effort low|medium|high|auto] [--max-rounds N]",
-    "  whl diff <id> [--stat] [--base <ref>]    Show worktree diff for a run or message",
-    "  whl reap [<id> | --all] [--force]        Remove finished whl worktree(s)",
-    "  whl knowledge search <query> [--repo <dir>]",
-    "  whl knowledge add --topic <t> --repo <r> --body <b>",
-    "  whl --version | -v",
-    "",
-    "Models: whl never takes a model id — --model, model =, fallback_models = are refused. A run names a LEVEL instead:",
-    "  thinking (large model) or simple (small model); default: simple at effort low, else thinking.",
-    "  Each level is an ordered ladder per agent in ~/.config/whl/models.toml (or $WHL_MODELS), printed by `whl models`;",
-    "  --agent <a> must name a table there. A model that fails to start, or whose prompt dies, is skipped for the next rung",
-    "  automatically (a model_fallback event); when every rung fails the reason lists them — fix or reorder the ladder and",
-    "  rerun the same command. `whl status <runId>` shows the model each unit ran on.",
-  ].join("\n")
-}
+const usage = () => `whl ${VERSION} — slim multi-agent wrapper (ACP + MCP + SQLite Blackboard)\n${readFileSync(new URL("./usage.txt", import.meta.url), "utf8").trimEnd()}`
+const usageError = (line: string) => { console.error(line); process.exitCode = 2 }
 
 function takeOpt(args: string[], flag: string): string | undefined {
   const i = args.indexOf(flag)
@@ -89,11 +65,7 @@ async function main() {
     }
     if (cmd === "ask") {
       const [, to, goal, ...rest] = args
-      if (!to || !goal) {
-        console.error("Usage: whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--level thinking|simple] [--mode readonly|worktree] [--file <p>...] [--show] [--keep] [--async]")
-        process.exitCode = 2
-        return
-      }
+      if (!to || !goal) return usageError("Usage: whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--level thinking|simple] [--mode readonly|worktree] [--file <p>...] [--show] [--keep] [--async]")
       const cwdOpt = takeOpt(rest, "--cwd")
       const res = await dispatchTask(store, {
         to,
@@ -134,11 +106,7 @@ async function main() {
         const topic = takeOpt(args, "--topic")
         const repo = takeOpt(args, "--repo") ?? process.cwd()
         const body = takeOpt(args, "--body")
-        if (!topic || !body) {
-          console.error("Usage: whl knowledge add --topic <t> --repo <r> --body <b>")
-          process.exitCode = 2
-          return
-        }
+        if (!topic || !body) return usageError("Usage: whl knowledge add --topic <t> --repo <r> --body <b>")
         const id = `k-${randomBytes(4).toString("hex")}`
         store.publishKnowledge({ id, topic, repo, body, files: [] })
         console.log(JSON.stringify({ ok: true, id }))
@@ -147,11 +115,7 @@ async function main() {
     }
     if (cmd === "consult") {
       const [, team, question, ...rest] = args
-      if (!team || !question) {
-        console.error("Usage: whl consult <team> <question> [--skip-cache]")
-        process.exitCode = 2
-        return
-      }
+      if (!team || !question) return usageError("Usage: whl consult <team> <question> [--skip-cache]")
       const res = await consultSession(store, { team, question, skip_cache: rest.includes("--skip-cache") })
       console.log(JSON.stringify(res, null, 2))
       if (!res.ok) process.exitCode = 1
@@ -159,7 +123,7 @@ async function main() {
     }
     if (cmd === "spur") {
       const [, file, ...rest] = args
-      if (!file) { console.error("Usage: whl spur <file> [--repo <dir>] ..."); process.exitCode = 2; return }
+      if (!file) return usageError("Usage: whl spur <file> [--repo <dir>] ...")
       const res = await runSpur(store, resolve(file), {
         repo: resolve(takeOpt(rest, "--repo") ?? process.cwd()),
         level: takeOpt(rest, "--level") as Level | undefined,
@@ -187,7 +151,7 @@ async function main() {
     }
     if (cmd === "diff") {
       const [, id, ...rest] = args
-      if (!id) { console.error("Usage: whl diff <id> [--stat] [--base <ref>]"); process.exitCode = 2; return }
+      if (!id) return usageError("Usage: whl diff <id> [--stat] [--base <ref>]")
       const res = diffWorktree(store, id, { statOnly: rest.includes("--stat"), base: takeOpt(rest, "--base") })
       console.log(JSON.stringify(res, null, 2))
       if (!res.ok) process.exitCode = 1
@@ -198,14 +162,13 @@ async function main() {
       const force = rest.includes("--force")
       const all = rest.includes("--all")
       const id = rest.find((a) => !a.startsWith("--"))
-      if (!all && !id) { console.error("Usage: whl reap [<id> | --all] [--force]"); process.exitCode = 2; return }
+      if (!all && !id) return usageError("Usage: whl reap [<id> | --all] [--force]")
       const res = all ? reapAllWorktrees(store, { force }) : reapWorktree(store, id!, { force })
       console.log(JSON.stringify(res, null, 2))
       if (!res.ok) process.exitCode = 1
       return
     }
-    console.error(`Unknown command: ${cmd}\n\n${usage()}`)
-    process.exitCode = 2
+    usageError(`Unknown command: ${cmd}\n\n${usage()}`)
   } finally {
     if (cmd !== "mcp") store.close()
   }
