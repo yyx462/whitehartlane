@@ -84,3 +84,14 @@ bug that escapes review adds an entry — that is the compounding trick
   stopped at 76 s and 136 s, opencode answered `cancelled` with no
   text, and the review recorded `accept` with 0 findings and published
   a knowledge note).
+- **INV-12 A lens is briefed to finish.** The review preamble carries
+  one TIME BUDGET — read the diff once, at most 2 repros each run once
+  on HEAD, note a finding the moment its repro fails, then answer and
+  STOP — and `src/review.ts` is its one seat. A preamble that asks for
+  repro proofs without a budget, or that carries two budgets, is a
+  finding. Test: a recording runtime shows the budget in every lens
+  brief (the 2026-12-18 escape — v1 measured this line at 23 → 7 min
+  with every planted key found (#321); the v2 rewrite kept the
+  deadline and dropped the sentence, and 0 of 26 reviews completed.
+  On one 167-line diff, one run each, the budgetless brief took
+  1023 s and the budgeted one 514 s).
