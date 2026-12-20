@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { homedir } from "node:os"
-import { basename, resolve, sep } from "node:path"
+import { basename, join, resolve, sep } from "node:path"
 import type { RunMode } from "./store.ts"
 
 export type PermissionOp = "read" | "write" | "exec" | "other"
@@ -62,7 +62,7 @@ export function parseJevNoulOutput(raw: string, threshold = Number(process.env.W
 }
 
 export function defaultJevRunner(state: string): "allow" | "deny" | null {
-  const bin = process.env.JEV_BIN || "/Users/sagebot/.local/bin/jev"
+  const bin = process.env.JEV_BIN || (process.env.HOME ? join(process.env.HOME, ".local", "bin", "jev") : "jev")
   const gate = process.env.WHL_JEV_GATE || process.env.JEV_RECORD_GATE
   const args = [
     "noul",
