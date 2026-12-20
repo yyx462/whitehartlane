@@ -79,7 +79,7 @@ test("pr-review enforces auto-effort, INV-8 proof gate, delta diff, round cap, a
     const [ctx, stx] = InMemoryTransport.createLinkedPair()
     const client = new Client({ name: "rev-client", version: "1.0.0" })
     await Promise.all([server.connect(stx), client.connect(ctx)])
-    const mcpSpur = JSON.parse((await client.callTool({
+    const mcpSpur = JSON.parse((((await client.callTool({
       name: "spur_run",
       arguments: {
         repo,
@@ -89,7 +89,7 @@ test("pr-review enforces auto-effort, INV-8 proof gate, delta diff, round cap, a
           stages: [{ id: "g", topology: "gate", run: "echo ok" }],
         },
       },
-    })).content[0].text ?? "{}")
+    })).content as Array<{ text?: string }>)[0]?.text) ?? "{}")
     assert.equal(mcpSpur.ok, true)
 
     // A model id passed to either door is refused before a session starts
