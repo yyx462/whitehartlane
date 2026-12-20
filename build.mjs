@@ -1,5 +1,5 @@
 import { build } from "esbuild"
-import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs"
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 
 rmSync("dist", { recursive: true, force: true })
 mkdirSync("dist", { recursive: true })
@@ -21,3 +21,4 @@ await build({
 })
 
 chmodSync("dist/whl.mjs", 0o755)
+copyFileSync("bin/usage.txt", "dist/usage.txt")

@@ -21,7 +21,7 @@ WHL_MODELS="$PWD/models.toml" "$TMP_DIR/whl" models | grep -q '"zhipuai-coding-p
   echo "FAIL: whl models does not load the seed models.toml"; exit 1;
 }
 
-CAP=2550
+CAP=2500
 echo "== core LOC budget (<= $CAP)"
 LOC="$(wc -l src/*.ts bin/*.ts bin/whl | awk 'END{print $1}')"
 echo "core_loc=$LOC"
