@@ -7,7 +7,7 @@ Shapes: see yyxSkills `docs/agents/repo-layout.md`.
 
 # WhiteHartLane v2 — Agent Playbook
 
-#verify: `bash check.sh` (runs `npm run typecheck`, `npm test`, `npm run build`, built symlink CLI smoke, and enforces core LOC <= 2,500 across `src/*.ts`, `bin/*.ts`, and `bin/whl`).
+#verify: `bash check.sh` (runs `npm run typecheck`, `npm test`, `npm run build`, built symlink CLI smoke, and enforces the core LOC `CAP` in `check.sh` across `src/*.ts`, `bin/*.ts`, and `bin/whl`).
 
 <!-- gwt worktrees: a spawned worktree is a fresh checkout with no
      node_modules — run `npm ci` INSIDE the worktree before
@@ -32,7 +32,7 @@ Shapes: see yyxSkills `docs/agents/repo-layout.md`.
 
 ## Standing Engineering Rules
 
-- **Minimalism (`v2` budget):** Wrap ACP (`@agentclientprotocol/sdk`), MCP (`@modelcontextprotocol/sdk`), Node built-in SQLite (`node:sqlite`), `gwt`, `jev`, and `notify` instead of rebuilding transport, pane-scraping, or UI layers. Keep `src/*.ts` + `bin/*.ts` + `bin/whl` <= 2,500 LOC.
+- **Minimalism (`v2` budget):** Wrap ACP (`@agentclientprotocol/sdk`), MCP (`@modelcontextprotocol/sdk`), Node built-in SQLite (`node:sqlite`), `gwt`, `jev`, and `notify` instead of rebuilding transport, pane-scraping, or UI layers. Keep `src/*.ts` + `bin/*.ts` + `bin/whl` within the `CAP` in `check.sh`.
 - **No stdout pollution in `whl mcp`:** Diagnostic output goes to `stderr` only; `stdout` is strictly MCP JSON-RPC.
 - **Keep `INVARIANTS.md` laws:** Never stop a worker while `prompt()` is active (`INV-1`), refuse unknown TOML fields (`INV-2`), keep decisions single-owner (`INV-3`), report infra failures honestly (`INV-4`), take agent state from API fields (`INV-5`), one wake per commission (`INV-6`), keep ordering in the `[[stage]]` chain (`INV-7`), block merges only on twice-failing `repro_cmd` facts (`INV-8`), cut a prompt only on silence or at the hard cap (`INV-9`), name models by level and never by id (`INV-10`), and read only a finished turn as an answer (`INV-11`).
 - **One seam per PR:** Keep each branch and PR focused on one change; park unrelated discoveries in issues or follow-up branches.

@@ -170,7 +170,7 @@ One unified engine (`src/spur.ts`) supports four stage topologies executed seque
 ## Verification & Live Smoke
 
 ```bash
-bash check.sh                            # full lane: typecheck, npm test, build, symlink CLI smoke, LOC <= 2500
+bash check.sh                            # full lane: typecheck, npm test, build, symlink CLI smoke, LOC <= CAP in check.sh
 ```
 
 Real OpenCode ACP smoke tests (requires authenticated `opencode` CLI):
