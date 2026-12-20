@@ -13,8 +13,9 @@ bug that escapes review adds an entry — that is the compounding trick
   mail-quiet beat while the interviewer pane was still writing).
 - **INV-2 Every validated field reaches an engine.** If the parser
   accepts a manifest field, some engine reads it — refuse, never
-  vanish. Areas: doors/hooks.ts ↔ engines. Test: set the field with a
-  fake port; assert observable behavior changes.
+  vanish. Areas: `src/teams.ts` and `src/spur.ts` parsers ↔ the
+  engines that load those fields. Test: set the field; assert
+  observable behavior changes.
 - **INV-3 One function per decision.** A decision ("is this unit
   done", "which model now") lives in exactly one place; a second site
   making the same decision is itself a finding even when the two
@@ -31,13 +32,11 @@ bug that escapes review adds an entry — that is the compounding trick
 - **INV-7 Ordering lives in the chain, never in brief text.** A brief
   that says "do this after that" is a finding; the [[stage]] order is
   the only ordering.
-- **INV-8 A blocking review finding is a fact.** The pr-review rail
-  blocks a merge ONLY on a repro that fails on HEAD twice and
-  classifies introduced/incomplete-fix against BASE; everything else
-  is advisory (templates/pr-review/hooks/prove.sh). A hook that
-  blocks on opinion fights Greptile's 79%-nits failure. A finding an
-  earlier round proved stays a fact until its own repro passes on
-  HEAD twice (carried); one whose repro cannot run is not a pass.
+- **INV-8 A blocking review finding is a fact.** `pr_review`
+  (`src/review.ts`) blocks a merge ONLY on a `P0`/`P1` finding whose
+  `repro_cmd` fails on HEAD twice; everything else is advisory.
+  Unproven, passing, flaky, and `P2`/`P3` findings never block. A
+  review that blocks on opinion fights Greptile's 79%-nits failure.
 - **INV-9 A timeout fires on silence, never on work.** An ACP prompt
   watchdog cuts a worker only after a full silence budget with no agent
   update (the budget re-arms on every update) or at the named hard cap
