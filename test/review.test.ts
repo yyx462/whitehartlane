@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { createWhlMcpServer } from "../src/mcp.ts"
 import { runPrReview } from "../src/review.ts"
-import { acpRuntime } from "../src/runtime.ts"
+import { acpRuntime, type AgentRuntime } from "../src/runtime.ts"
 import { openStore } from "../src/store.ts"
 
 const fakeAgentPath = resolve(dirname(fileURLToPath(import.meta.url)), "fake-acp-agent.mjs")
@@ -139,6 +139,42 @@ test("a killed lens fails the review — it is never read as zero findings (r-c0
     assert.match(res.reason ?? "", /stopReason "cancelled"/)
     assert.deepEqual(res.modelsUsed, ["big/one", "big/two"], "a dead prompt moves to the next rung (INV-10)")
     assert.ok(!store.listEvents(res.runId).some((e) => e.kind === "review_meta"), "no verdict is recorded for a review no lens answered")
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test("every lens brief carries the time budget — the v1 rail's #321 line that the v2 rewrite dropped", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-rev-budget-"))
+  const store = openStore(":memory:")
+  const briefs: string[] = []
+  const seen: AgentRuntime = {
+    async start(opts) {
+      briefs.push(opts.brief)
+      return { sessionId: `s-${briefs.length}`, sessionMode: "new", async prompt() { return { text: "[]", stopReason: "end_turn" } }, async stop() {} }
+    },
+  }
+  try {
+    git(repo, ["init", "-b", "master"])
+    git(repo, ["config", "user.email", "test@example.com"])
+    git(repo, ["config", "user.name", "Test"])
+    writeFileSync(join(repo, "math.js"), "export const add = (a, b) => a + b\n")
+    git(repo, ["add", "."])
+    git(repo, ["commit", "-m", "init"])
+    git(repo, ["checkout", "-b", "feat"])
+    writeFileSync(join(repo, "math.js"), "export const add = (a, b) => a - b\n")
+    git(repo, ["add", "."])
+    git(repo, ["commit", "-m", "buggy math"])
+
+    const res = await runPrReview(store, { repo, base: "master", agent: "custom", effort: "medium", max_rounds: 1 }, { runtimeFactory: () => seen })
+    assert.equal(res.verdict, "accept")
+    assert.equal(briefs.length, 2)
+    for (const brief of briefs) {
+      assert.match(brief, /TIME BUDGET \(this lens must end inside 10 minutes\)/)
+      assert.match(brief, /AT MOST 2 repro commands and run each ONCE on HEAD/)
+      assert.match(brief, /then return the JSON array and STOP/)
+    }
   } finally {
     store.close()
     rmSync(repo, { recursive: true, force: true })

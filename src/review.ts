@@ -154,6 +154,7 @@ export async function runPrReview(store: Store, req: ReviewRequest, deps: Review
     `Review the ${diffMode} diff on branch "${branch}" (${changedLines} changed lines). Full diff: ${diffPath}.`,
     `Return ONLY a JSON array (max ${maxFindings} items) of objects: {"severity":"P0"|"P1"|"P2"|"P3","file":"...","line":1,"claim":"...","fix_guarantee":"...","repro_cmd":"optional shell command that exits non-zero when the bug reproduces on HEAD"}.`,
     `If nothing is wrong, return []. Do NOT edit repo files.`,
+    `TIME BUDGET (this lens must end inside 10 minutes): (1) read the diff once; (2) for each decision the diff changes, search the repo for every other site that makes the same decision and read each site in full; (3) write AT MOST 2 repro commands and run each ONCE on HEAD — the proof gate re-runs every repro itself, so a second run or a hardened test buys nothing; (4) the moment a repro fails on HEAD, note that finding — never keep findings in your head until the end: a lens that runs out of time delivers nothing; (5) then return the JSON array and STOP — a third finding is not worth the lens's time. The deadline is a cliff, not a budget: finish before it by budgeting.`,
     "",
     "```diff",
     diffSnippet,
