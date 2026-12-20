@@ -48,7 +48,7 @@ function runGit(cwd: string, args: string[], timeout = 20_000): string {
 }
 
 function gwtBin(): string {
-  return process.env.GWT_BIN || "/Users/sagebot/.local/bin/gwt"
+  return process.env.GWT_BIN || (process.env.HOME ? join(process.env.HOME, ".local", "bin", "gwt") : "gwt")
 }
 
 function detectGitBase(cwd: string): string {
