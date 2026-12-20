@@ -30,6 +30,17 @@ function takeMulti(args: string[], flag: string): string[] {
   return out
 }
 
+const VALUE_FLAGS = new Set("--repo --cwd --level --mode --file --base --agent --effort --max-rounds --slots --topic --body".split(" "))
+const CMD_FLAGS: Record<string, string> = { mcp: "", teams: "", models: "", status: "", ask: "--repo --cwd --level --mode --file --show --keep --async", consult: "--skip-cache", spur: "--repo --level --effort --max-rounds --slots", review: "--repo --base --agent --level --effort --max-rounds", diff: "--stat --base", reap: "--all --force" }
+
+function unknownFlag(args: string[], allowed: string): string | undefined {
+  const ok = new Set(allowed.split(" ").filter(Boolean))
+  for (let i = 0; i < args.length; i++) {
+    if (args[i].startsWith("-") && !ok.has(args[i])) return args[i]
+    if (VALUE_FLAGS.has(args[i]) && args[i + 1] && (args[i] === "--file" || !args[i + 1].startsWith("--"))) i++
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2)
   const cmd = args[0]
@@ -42,6 +53,8 @@ async function main() {
     return
   }
   if (args.includes("--model")) { console.error(modelRefusal("--model")); process.exitCode = 2; return }
+  const bad = (cmd === "knowledge" || cmd in CMD_FLAGS) ? unknownFlag(args.slice(1), cmd === "knowledge" ? (args[1] === "add" ? "--topic --repo --body" : "--repo") : CMD_FLAGS[cmd]) : undefined
+  if (bad) return usageError(`Unknown flag: ${bad}\n\n${usage()}`)
   if (cmd === "models") return console.log(JSON.stringify(loadModels(), null, 2))
 
   const store = openStore()

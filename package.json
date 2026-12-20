@@ -36,7 +36,8 @@
     "build": "node build.mjs",
     "prepack": "npm run build",
     "test": "node --experimental-strip-types --test --test-timeout=10000 \"test/**/*.test.ts\"",
-    "test:one": "node --experimental-strip-types --test"
+    "test:one": "node --experimental-strip-types --test",
+    "typecheck": "tsc --strict --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^0.14.1",
@@ -45,6 +46,8 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
-    "esbuild": "^0.28.2"
+    "@types/node": "^22.20.8",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
   }
 }

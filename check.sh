@@ -24,6 +24,9 @@ for file in AGENTS.md README.md; do
   done < <(stated_enforced_caps "$file")
 done
 
+echo "== npm run typecheck"
+npm run typecheck
+
 echo "== npm test"
 npm test
 
@@ -48,4 +51,4 @@ LOC="$(wc -l src/*.ts bin/*.ts bin/whl | awk 'END{print $1}')"
 echo "core_loc=$LOC"
 [ "$LOC" -le "$CAP" ] || { echo "FAIL: core LOC $LOC exceeds $CAP"; exit 1; }
 
-echo "OK: check.sh green (tests, build, symlink CLI smoke, LOC=$LOC)"
+echo "OK: check.sh green (typecheck, tests, build, symlink CLI smoke, LOC=$LOC)"

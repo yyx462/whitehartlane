@@ -14,8 +14,9 @@ import { openStore } from "../src/store.ts"
 const fakeAgentPath = resolve(dirname(fileURLToPath(import.meta.url)), "fake-acp-agent.mjs")
 process.env.WHL_MODELS = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures", "models.toml")
 
-function parseToolJson(res: { content: Array<{ type: string; text?: string }> }) {
-  return JSON.parse(res.content[0].text ?? "{}")
+function parseToolJson(res: unknown) {
+  const text = (res as { content?: Array<{ text?: string }> }).content?.[0]?.text
+  return JSON.parse(text ?? "{}")
 }
 
 test("MCP server + dispatcher handles team_expose, team_list, team_ask sync/async, hop cap, and knowledge", async () => {
