@@ -7,7 +7,7 @@ Shapes: see yyxSkills `docs/agents/repo-layout.md`.
 
 # WhiteHartLane v2 — Agent Playbook
 
-#verify: `bash check.sh` (runs `npm test`, `npm run build`, built symlink CLI smoke, and enforces core LOC <= 2,500 across `src/*.ts`, `bin/*.ts`, and `bin/whl`).
+#verify: `bash check.sh` (runs `npm run typecheck`, `npm test`, `npm run build`, built symlink CLI smoke, and enforces core LOC <= 2,500 across `src/*.ts`, `bin/*.ts`, and `bin/whl`).
 
 <!-- gwt worktrees: a spawned worktree is a fresh checkout with no
      node_modules — run `npm ci` INSIDE the worktree before
