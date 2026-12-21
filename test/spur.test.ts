@@ -299,3 +299,66 @@ test("exchange parses markdown/case TO:/STOP:, avoids turn-0 brief doubling, and
     rmSync(repo, { recursive: true, force: true })
   }
 })
+
+test("exchange delivers fenced material, honours a mid-line STOP only on a green check, and grades a spent turn cap", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-spur-hs-"))
+  const store = openStore(":memory:")
+  const seen: Record<string, string[]> = { a: [], b: [] }
+  let scripted: Record<string, string[]> = {}
+  const fakeRt: AgentRuntime = {
+    async start(opts) {
+      const who = opts.brief.includes("MEMBER_A") ? "a" : "b"
+      return {
+        sessionId: `s-${who}`,
+        sessionMode: "new",
+        async prompt(text) {
+          seen[who].push(text)
+          return { text: scripted[who].shift() ?? "TO:a: loop", stopReason: "end_turn" }
+        },
+        async stop() {},
+      }
+    },
+  }
+  const spec = (name: string, check?: string, maxTurns = 8): SpurSpec => ({
+    name, agent: "opencode", effort: "medium", max_rounds: 2, slots: 2, deadline_s: 10, mode: "readonly", roots: [],
+    stages: [{
+      id: "ex", topology: "exchange", max_turns: maxTurns, ...(check ? { check } : {}),
+      members: [{ name: "a", brief: "MEMBER_A", initiates: true }, { name: "b", brief: "MEMBER_B" }],
+    }],
+  })
+  const reset = (a: string[], b: string[]) => { seen.a.length = 0; seen.b.length = 0; scripted = { a, b } }
+  const material = "TO:a: round-1 material\n```\nE1 raw basket +31.7%\nN2 mom=+20.7%\n```\nStanding note per R1/R4"
+  try {
+    // the fence rides along, and the initiator's mid-line STOP ends the exchange once the check agrees
+    reset(["TO:b: go", "Artifacts confirmed:STOP: 2026 p12 HK done", "TO:b: again", "still talking"], [material, "acknowledged"])
+    const honoured = await runSpur(store, spec("ex-hs-ok", "true"), { repo }, { runtimeFactory: () => fakeRt })
+    assert.equal(honoured.ok, true, honoured.reason)
+    assert.match(seen.a[1], /```[\s\S]*E1 raw basket \+31\.7%[\s\S]*```[\s\S]*Standing note/)
+    assert.equal(seen.a.length, 2, "no goodbye loop after the STOP")
+    assert.equal(seen.b.length, 1)
+
+    // a red check keeps the exchange open; the spent cap is then graded red and fails with the check's own words
+    reset(["TO:b: go", "Artifacts confirmed:STOP: 2026 p12 HK done", "TO:b: again"], [material, "acknowledged"])
+    const red = await runSpur(store, spec("ex-hs-red", "echo not converged; false", 4), { repo }, { runtimeFactory: () => fakeRt })
+    assert.equal(red.ok, false)
+    assert.match(red.reason ?? "", /max_turns[\s\S]*not converged/)
+
+    // only the initiator may close: the peer's mid-line STOP is talk, and a green cap still ends the run
+    reset(["TO:b: go", "STOP: done"], ["I never emit STOP: — over to you\nTO:a: your call"])
+    const peerOnly = await runSpur(store, spec("ex-hs-peer", "true"), { repo }, { runtimeFactory: () => fakeRt })
+    assert.equal(peerOnly.ok, true, peerOnly.reason)
+    assert.equal(seen.a.length, 2)
+    reset(["TO:b: go", "TO:b: again"], ["TO:a: y", "TO:a: z"])
+    const greenCap = await runSpur(store, spec("ex-hs-cap", "true", 3), { repo }, { runtimeFactory: () => fakeRt })
+    assert.equal(greenCap.ok, true, greenCap.reason)
+
+    // without a check there is nothing to grade with: the cap fails closed as before
+    reset(["TO:b: go", "TO:b: again"], ["TO:a: y", "TO:a: z"])
+    const blind = await runSpur(store, spec("ex-hs-blind", undefined, 3), { repo }, { runtimeFactory: () => fakeRt })
+    assert.equal(blind.ok, false)
+    assert.match(blind.reason ?? "", /max_turns.*no stage check/)
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})

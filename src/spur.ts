@@ -160,15 +160,14 @@ function parseExchangeDirective(
   memberNames: string[],
   allowStop: boolean,
 ): { kind: "stop"; body: string } | { kind: "to"; target: string; body: string } | null {
-  const cleaned = reply.replace(/```[\s\S]*?```/g, "")
-  const lines = cleaned.split(/\r?\n/)
+  const original = reply.split(/\r?\n/), lines = reply.replace(/```[\s\S]*?```/g, (fence) => fence.replace(/[^\n]/g, "")).split(/\r?\n/)
   const byLower = new Map(memberNames.map((n) => [n.toLowerCase(), n]))
   let stopBody: string | null = null
   for (let i = lines.length - 1; i >= 0; i--) {
     const trimmed = lines[i].replace(/^\s*(?:[-*>]+\s*)?(?:\*\*|__|`)?/, "")
     const stopM = /^STOP:(?:\*\*|__|`)?\s*([\s\S]*)/i.exec(trimmed)
     if (stopM) {
-      const rest = [stopM[1], ...lines.slice(i + 1)].join("\n").trim()
+      const rest = [stopM[1], ...original.slice(i + 1)].join("\n").trim()
       if (allowStop) return { kind: "stop", body: rest }
       if (stopBody === null) stopBody = rest
       continue
@@ -177,7 +176,7 @@ function parseExchangeDirective(
     if (toM) {
       const resolved = byLower.get(toM[1].toLowerCase())
       if (resolved) {
-        const rest = [toM[2], ...lines.slice(i + 1)].join("\n").trim()
+        const rest = [toM[2], ...original.slice(i + 1)].join("\n").trim()
         return { kind: "to", target: resolved, body: rest }
       }
     }
@@ -295,6 +294,9 @@ export async function runSpur(
           const transcript: string[] = []
           const maxTurns = stage.max_turns ?? 8
           let stopped = false
+          const outPath = join(runDir, `${stage.id}-exchange.txt`)
+          const flush = () => writeFileSync(outPath, transcript.join("\n\n"), "utf8")
+          const grade = async () => stage.check ? runShell(stage.check, repo, { ...opts.env, WHL_UNIT: speaker.name, WHL_STAGE: stage.id, WHL_REPO: repo, WHL_RUN_DIR: runDir, WHL_OUTPUT_FILE: outPath }) : { ok: false, stdout: "", stderr: "no stage check to grade with" }
           for (let turn = 0; turn < maxTurns; turn++) {
             const sess = sessions.get(speaker.name)!
             const promptText = started.has(speaker.name) || turn === 0
@@ -304,22 +306,19 @@ export async function runSpur(
             const reply = (await sess.prompt(promptText)).text
             transcript.push(`[${speaker.name}] ${reply}`)
             allOutputs[`${stage.id}.${speaker.name}`] = reply
-            const directive = parseExchangeDirective(reply, stage.members.map((m) => m.name), Boolean(speaker.initiates))
+            let directive = parseExchangeDirective(reply, stage.members.map((m) => m.name), Boolean(speaker.initiates))
+            if (directive?.kind !== "stop" && speaker.initiates && /\bSTOP:/i.test(reply) && (await grade()).ok) directive = { kind: "stop", body: reply }
             if (directive?.kind === "stop") {
               stopped = true
-              const outPath = join(runDir, `${stage.id}-exchange.txt`)
-              writeFileSync(outPath, transcript.join("\n\n"), "utf8")
-              if (stage.check) {
-                const env = { ...opts.env, WHL_UNIT: speaker.name, WHL_STAGE: stage.id, WHL_REPO: repo, WHL_RUN_DIR: runDir, WHL_OUTPUT_FILE: outPath }
-                let chk = await runShell(stage.check, repo, env)
-                if (!chk.ok) {
-                  store.appendEvent(runId, "check_revise", { stageId: stage.id, unitId: speaker.name, stderr: chk.stderr || chk.stdout })
-                  const revised = (await sess.prompt(`Stage check failed. Fix and resend.\n\n${(chk.stderr || chk.stdout).slice(0, 1500)}`)).text
-                  transcript.push(`[${speaker.name} revised] ${revised}`)
-                  writeFileSync(outPath, transcript.join("\n\n"), "utf8")
-                  chk = await runShell(stage.check, repo, env)
-                  if (!chk.ok) throw new Error(`exchange check failed: ${(chk.stderr || chk.stdout).trim()}`)
-                }
+              flush()
+              let chk = stage.check ? await grade() : { ok: true, stdout: "", stderr: "" }
+              if (!chk.ok) {
+                store.appendEvent(runId, "check_revise", { stageId: stage.id, unitId: speaker.name, stderr: chk.stderr || chk.stdout })
+                const revised = (await sess.prompt(`Stage check failed. Fix and resend.\n\n${(chk.stderr || chk.stdout).slice(0, 1500)}`)).text
+                transcript.push(`[${speaker.name} revised] ${revised}`)
+                flush()
+                chk = await grade()
+                if (!chk.ok) throw new Error(`exchange check failed: ${(chk.stderr || chk.stdout).trim()}`)
               }
               break
             }
@@ -330,11 +329,12 @@ export async function runSpur(
             incoming = directive?.kind === "to" && directive.body ? directive.body : reply
           }
           if (!stopped) {
-            const outPath = join(runDir, `${stage.id}-exchange.txt`)
-            writeFileSync(outPath, transcript.join("\n\n"), "utf8")
-            const reason = `exchange "${stage.id}" reached max_turns (${maxTurns}) without STOP:`
-            stageResults.push({ id: stage.id, topology: "exchange", ok: false, outputs: { transcript: transcript.join("\n\n") }, reason })
-            throw new Error(reason)
+            flush()
+            const chk = await grade(), reason = `exchange "${stage.id}" reached max_turns (${maxTurns}) without STOP: ${(chk.stderr || chk.stdout).trim()}`
+            if (!chk.ok) {
+              stageResults.push({ id: stage.id, topology: "exchange", ok: false, outputs: { transcript: transcript.join("\n\n") }, reason })
+              throw new Error(reason)
+            }
           }
           stageResults.push({ id: stage.id, topology: "exchange", ok: true, outputs: { transcript: transcript.join("\n\n") } })
         } finally {
