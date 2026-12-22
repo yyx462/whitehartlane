@@ -35,6 +35,7 @@ const DEADLINE_CAP = 4
 export interface LiveSession {
   sessionId: string
   sessionMode: SessionMode
+  pid?: number
   agentCapabilities?: Record<string, unknown>
   prompt(text: string): Promise<PromptResult>
   stop(): Promise<void>
@@ -77,7 +78,7 @@ async function killChild(child: ChildProcess): Promise<void> {
   try { child.stdin?.destroy() } catch {}
   try { child.stdout?.destroy() } catch {}
   try { child.stderr?.destroy() } catch {}
-  if (child.exitCode !== null || child.killed) return
+  if (child.exitCode !== null || child.signalCode !== null || child.killed) return
   child.kill("SIGTERM")
   await new Promise<void>((resolve) => {
     const timer = setTimeout(() => {
@@ -103,7 +104,17 @@ export const acpRuntime: AgentRuntime = {
     child.stderr?.on("data", (d: Buffer) => { stderrBuf = (stderrBuf + d.toString("utf8")).slice(-2000) })
 
     let textChunks: string[] = []
+    let toolLog: string[] = []
+    let lastPreview = ""
+    let lastChunkEvAt = 0
     let onAgentUpdate: (() => void) | undefined
+    const partialTail = () => {
+      const bits: string[] = []
+      if (toolLog.length) bits.push(`tools(${toolLog.length}): ${toolLog.slice(-6).join(", ")}`)
+      const tail = (textChunks.join("") || lastPreview).replace(/\s+/g, " ").trim().slice(-240)
+      if (tail) bits.push(`tail: ${tail}`)
+      return bits.length ? ` [partial: ${bits.join(" | ")}]` : ""
+    }
     const client: acp.Client = {
       async requestPermission(params) {
         const targetPath = extractTargetPath(params.toolCall)
@@ -130,12 +141,32 @@ export const acpRuntime: AgentRuntime = {
           : { outcome: { outcome: "cancelled" } }
       },
       async sessionUpdate(params) {
-        const u = params.update
-        if (u.sessionUpdate === "agent_message_chunk" && u.content.type === "text") {
-          textChunks.push(u.content.text)
+        const u = params.update as Record<string, unknown>
+        const kind = String(u.sessionUpdate ?? "")
+        const content = u.content as { type?: string; text?: string } | undefined
+        if (kind === "agent_message_chunk" && content?.type === "text" && content.text) {
+          textChunks.push(content.text)
+          lastPreview = (lastPreview + content.text).slice(-160)
+        } else if (kind === "agent_thought_chunk" && content?.type === "text" && content.text) {
+          lastPreview = (lastPreview + content.text).slice(-160)
         }
         onAgentUpdate?.()
-        opts.onEvent?.("session_update", { kind: u.sessionUpdate })
+        if (kind === "tool_call" || kind === "tool_call_update") {
+          const title = typeof u.title === "string" ? u.title.slice(0, 120) : undefined
+          const toolKind = typeof u.kind === "string" ? u.kind : undefined
+          const status = typeof u.status === "string" ? u.status : undefined
+          if (kind === "tool_call" && (title || toolKind)) toolLog.push(title || toolKind!)
+          opts.onEvent?.("session_update", { kind, ...(title ? { title } : {}), ...(toolKind ? { toolKind } : {}), ...(status ? { status } : {}) })
+        } else if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
+          const now = Date.now()
+          if (now - lastChunkEvAt >= 2000) {
+            lastChunkEvAt = now
+            const preview = lastPreview.replace(/\s+/g, " ").trim().slice(-140)
+            opts.onEvent?.("session_update", { kind, ...(preview ? { preview } : {}) })
+          }
+        } else {
+          opts.onEvent?.("session_update", { kind })
+        }
       },
     }
 
@@ -151,7 +182,7 @@ export const acpRuntime: AgentRuntime = {
         clientCapabilities: {},
       })
       const caps = (init.agentCapabilities ?? {}) as Record<string, unknown>
-      opts.onEvent?.("init", caps)
+      opts.onEvent?.("init", { ...caps, pid: child.pid })
 
       let sessionId: string
       let sessionMode: SessionMode
@@ -188,22 +219,30 @@ export const acpRuntime: AgentRuntime = {
       return {
         sessionId,
         sessionMode,
+        pid: child.pid,
         agentCapabilities: caps,
         async prompt(text: string): Promise<PromptResult> {
           textChunks = []
+          toolLog = []
+          lastPreview = ""
+          lastChunkEvAt = 0
           const silenceMs = opts.deadlineMs ?? 600_000
           const capMs = silenceMs * DEADLINE_CAP
           const capAt = Date.now() + capMs
           let timer: ReturnType<typeof setTimeout> | undefined
+          let onExit: ((code: number | null, sig: NodeJS.Signals | null) => void) | undefined
           try {
             const res = await Promise.race([
               conn.prompt({ sessionId, prompt: [{ type: "text", text }] }),
               new Promise<never>((_, reject) => {
+                onExit = (code, sig) => reject(new Error(`ACP agent exited (${sig ?? code ?? "unknown"})${partialTail()}`))
+                child.once("exit", onExit)
                 const cut = () => {
                   void conn.cancel({ sessionId }).catch(() => {})
-                  reject(new Error(Date.now() >= capAt
+                  const base = Date.now() >= capAt
                     ? `ACP prompt timed out at the ${capMs}ms hard cap`
-                    : `ACP prompt timed out after ${silenceMs}ms of silence`))
+                    : `ACP prompt timed out after ${silenceMs}ms of silence`
+                  reject(new Error(`${base}${partialTail()}`))
                 }
                 onAgentUpdate = () => {
                   if (timer) clearTimeout(timer)
@@ -212,11 +251,12 @@ export const acpRuntime: AgentRuntime = {
                 onAgentUpdate()
               }),
             ])
-            if (res.stopReason !== "end_turn") throw new Error(`ACP prompt ended with stopReason "${res.stopReason}"`)
+            if (res.stopReason !== "end_turn") throw new Error(`ACP prompt ended with stopReason "${res.stopReason}"${partialTail()}`)
             return { text: textChunks.join(""), stopReason: res.stopReason }
           } finally {
             onAgentUpdate = undefined
             if (timer) clearTimeout(timer)
+            if (onExit) child.off("exit", onExit)
           }
         },
         async stop() {

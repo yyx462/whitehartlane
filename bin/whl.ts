@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { consultSession } from "../src/consult.ts"
-import { dispatchTask } from "../src/dispatcher.ts"
+import { abortTask, dispatchTask } from "../src/dispatcher.ts"
 import { loadModels, modelRefusal, type Level } from "../src/models.ts"
 import { startStdioMcpServer } from "../src/mcp.ts"
 import { runPrReview } from "../src/review.ts"
@@ -30,8 +30,8 @@ function takeMulti(args: string[], flag: string): string[] {
   return out
 }
 
-const VALUE_FLAGS = new Set("--repo --cwd --level --mode --file --base --agent --effort --max-rounds --slots --topic --body".split(" "))
-const CMD_FLAGS: Record<string, string> = { mcp: "", teams: "", models: "", status: "", ask: "--repo --cwd --level --mode --file --show --keep --async", consult: "--skip-cache", spur: "--repo --level --effort --max-rounds --slots", review: "--repo --base --agent --level --effort --max-rounds", diff: "--stat --base", reap: "--all --force" }
+const VALUE_FLAGS = new Set("--repo --cwd --level --mode --file --base --agent --effort --max-rounds --slots --topic --body --reason".split(" "))
+const CMD_FLAGS: Record<string, string> = { mcp: "", teams: "", models: "", status: "", abort: "--reason", ask: "--repo --cwd --level --mode --file --show --keep --async", consult: "--skip-cache", spur: "--repo --level --effort --max-rounds --slots", review: "--repo --base --agent --level --effort --max-rounds", diff: "--stat --base", reap: "--all --force" }
 
 function unknownFlag(args: string[], allowed: string): string | undefined {
   const ok = new Set(allowed.split(" ").filter(Boolean))
@@ -92,6 +92,14 @@ async function main() {
         keep: rest.includes("--keep"),
         wait: !rest.includes("--async"),
       })
+      console.log(JSON.stringify(res, null, 2))
+      if (!res.ok) process.exitCode = 1
+      return
+    }
+    if (cmd === "abort") {
+      const id = args[1]
+      if (!id) return usageError("Usage: whl abort <id> [--reason <text>]")
+      const res = abortTask(store, id, takeOpt(args.slice(2), "--reason"))
       console.log(JSON.stringify(res, null, 2))
       if (!res.ok) process.exitCode = 1
       return
