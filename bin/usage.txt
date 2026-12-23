@@ -5,6 +5,7 @@ Usage:
   whl models                               Print the model ladders whl may use (per agent: thinking, simple)
   whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--level thinking|simple] [--mode readonly|worktree] [--file <p>...] [--show] [--keep] [--async]
   whl status [id]                          Show recent messages/runs or one message detail
+  whl abort <id> [--reason <text>]         Stop a live worker, preserving partial progress & worktree
   whl consult <team> <question> [--skip-cache]
   whl spur <file> [--repo <dir>] [--level thinking|simple] [--effort low|medium|high] [--max-rounds N] [--slots N]
   whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--level thinking|simple] [--effort low|medium|high|auto] [--max-rounds N]

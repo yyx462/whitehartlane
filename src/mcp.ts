@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod"
 import { consultSession, type ConsultDeps } from "./consult.ts"
-import { dispatchTask, type DispatchDeps } from "./dispatcher.ts"
+import { abortTask, dispatchTask, summarizeRunHealth, type DispatchDeps } from "./dispatcher.ts"
 import { LEVELS } from "./models.ts"
 import { runPrReview, type ReviewDeps } from "./review.ts"
 import { runSpur, type SpurDeps, type SpurSpec } from "./spur.ts"
@@ -73,22 +73,22 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
   server.registerTool(
     "team_ask",
     {
-      description: "Send a bounded task to another team via the Blackboard and run it with deterministic permissions.",
+      description: "Spawn a specialist worker on the Blackboard (ACP default; isolated gwt worktree for writers). For swarms, call multiple times with wait=false then supervise via team_poll.",
       inputSchema: {
-        to: z.string().min(1),
-        goal: z.string().min(1),
-        repo: z.string().min(1),
-        cwd: z.string().optional(),
+        to: z.string().min(1).describe('Team Card name from team_list (e.g. "worker", "research", "emil-ui")'),
+        goal: z.string().min(1).describe("Self-contained brief: open with invocable @skills if needed, exact files/seams owned, and done criteria"),
+        repo: z.string().min(1).describe("Absolute path to the target repo or trunk worktree"),
+        cwd: z.string().optional().describe("Explicit working directory (skips worktree allocation if set)"),
         level: LEVEL,
         model: NO_MODEL,
-        mode: z.enum(["readonly", "worktree"]).optional(),
-        files: z.array(z.string()).optional(),
-        constraints: z.array(z.string()).optional(),
-        expected_output: z.string().optional(),
-        wait: z.boolean().optional(),
+        mode: z.enum(["readonly", "worktree"]).optional().describe('"worktree" allocates an isolated git/gwt worktree for edits; "readonly" for research'),
+        files: z.array(z.string()).optional().describe("Relevant file paths for the worker"),
+        constraints: z.array(z.string()).optional().describe("Hard constraints / out-of-scope boundaries"),
+        expected_output: z.string().optional().describe("Exact artifact/summary format expected back"),
+        wait: z.boolean().optional().describe("Set false for parallel swarm fan-out (returns msgId immediately; supervise with team_poll)"),
         hop_count: z.number().int().min(1).optional(),
-        show: z.boolean().optional(),
-        keep: z.boolean().optional(),
+        show: z.boolean().optional().describe("Orca PTY mode in Herdr (human takeover only; leave false for programmatic swarms)"),
+        keep: z.boolean().optional().describe("Keep Orca PTY tab open after completion"),
       },
     },
     async (args) => {
@@ -100,15 +100,47 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
   server.registerTool(
     "team_poll",
     {
-      description: "Check the status and result of a queued or running team_ask message.",
-      inputSchema: { msg_id: z.string().min(1) },
+      description: "Supervise one or more async team_ask workers: returns status, live tool activity, silence/stall warnings, and results. Set wait_s (e.g. 20-30) to block until a worker finishes or stalls.",
+      inputSchema: {
+        msg_id: z.string().min(1).optional().describe("Single message id to poll"),
+        msg_ids: z.array(z.string().min(1)).optional().describe("Batch of message ids to supervise together"),
+        wait_s: z.number().int().min(0).max(60).optional().describe("Seconds to wait until any tracked worker finishes or raises stall_warning (default 0)"),
+      },
     },
-    async ({ msg_id }) => {
-      const message = store.getMessage(msg_id)
-      if (!message) return jsonText({ ok: false, error: `Message "${msg_id}" not found` })
-      const run = message.run_id ? store.getRun(message.run_id) : null
-      return jsonText({ ok: true, message, run })
+    async ({ msg_id, msg_ids, wait_s }) => {
+      const ids = msg_ids?.length ? msg_ids : (msg_id ? [msg_id] : [])
+      if (!ids.length) return jsonText({ ok: false, error: "Provide msg_id or msg_ids" })
+      const deadline = Date.now() + (wait_s ?? 0) * 1000
+      const inspect = () => ids.map((id) => {
+        const message = store.getMessage(id)
+        const run = message?.run_id ? store.getRun(message.run_id) : null
+        const health = run ? summarizeRunHealth(store, run.id) : null
+        return { msg_id: id, message, run, health }
+      })
+      let items = inspect()
+      while (Date.now() < deadline && items.every((x) => x.message?.status === "running" && !x.health?.stall_warning)) {
+        await new Promise((r) => setTimeout(r, 1000))
+        items = inspect()
+      }
+      if (msg_id && !msg_ids?.length) {
+        const [one] = items
+        if (!one.message) return jsonText({ ok: false, error: `Message "${msg_id}" not found` })
+        return jsonText({ ok: true, message: one.message, run: one.run, health: one.health })
+      }
+      return jsonText({ ok: true, all_done: items.every((x) => x.message?.status !== "running"), items })
     },
+  )
+
+  server.registerTool(
+    "team_abort",
+    {
+      description: "Kill a stalled or off-track worker by msg_id or run_id, preserving its partial progress and worktree so you can summarize the failure and re-dispatch cleanly.",
+      inputSchema: {
+        id: z.string().min(1).describe("msg_id (m-...) or run_id (r-...) to abort"),
+        reason: z.string().optional().describe("Why the worker is being aborted (recorded in Blackboard)"),
+      },
+    },
+    async ({ id, reason }) => jsonText(abortTask(store, id, reason)),
   )
 
   server.registerTool(
@@ -161,13 +193,26 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
     async (args) => jsonText(await consultSession(store, args, deps)),
   )
 
+  const SPUR_SPEC = z.object({
+    name: z.string().min(1),
+    agent: z.string().default("opencode"),
+    level: z.enum(LEVELS).optional(),
+    effort: z.enum(["low", "medium", "high"]).default("medium"),
+    max_rounds: z.number().int().min(1).default(2),
+    slots: z.number().int().min(1).default(3),
+    deadline_s: z.number().int().min(10).default(600),
+    mode: z.enum(["readonly", "worktree"]).default("readonly"),
+    roots: z.array(z.string()).default([]),
+    stages: z.array(z.record(z.unknown())).min(1).describe('Array of stages: {id, topology:"gate"|"solo"|"parallel"|"exchange", run|brief|units|members, preamble?, check?}'),
+  }).passthrough().optional().describe("Inline SpurSpec (use when no spur_path TOML exists); parallel + mode='worktree' isolates each unit in its own worktree")
+
   server.registerTool(
     "spur_run",
     {
-      description: "Run a multi-stage Spur workflow (gate, solo, parallel, exchange) from a TOML file or inline spec.",
+      description: "Run a multi-stage Spur workflow (gate, solo, parallel, exchange) from a TOML file or inline spec. Use exchange for direct agent-to-agent debate/handoff.",
       inputSchema: {
         spur_path: z.string().optional(),
-        spec: z.record(z.unknown()).optional(),
+        spec: SPUR_SPEC,
         repo: z.string().min(1),
         level: LEVEL,
         model: NO_MODEL,

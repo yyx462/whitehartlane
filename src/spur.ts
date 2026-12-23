@@ -7,6 +7,7 @@ import { parse as parseToml } from "smol-toml"
 import { agentLadders, asLevel, defaultLevel, ladderWorker, refuseDirectModels, type Level, type LadderWorker } from "./models.ts"
 import { createRuntime, type AgentRuntime, type StartSessionOpts } from "./runtime.ts"
 import type { EffortLevel, RunMode, Store } from "./store.ts"
+import { allocateWorktree, type WorktreeAllocation } from "./worktree.ts"
 
 export type SpurUnit = { id: string; brief: string; level?: Level; min_effort?: EffortLevel }
 export type SpurMember = { name: string; brief: string; initiates?: boolean; level?: Level }
@@ -43,7 +44,7 @@ export type SpurRunOpts = {
   team?: string
 }
 
-export type StageResult = { id: string; topology: string; ok: boolean; outputs: Record<string, string>; reason?: string }
+export type StageResult = { id: string; topology: string; ok: boolean; outputs: Record<string, string>; worktrees?: Record<string, { worktree: string; branch?: string }>; reason?: string }
 export type SpurResult = {
   ok: boolean
   runId: string
@@ -57,6 +58,7 @@ export type SpurResult = {
 
 export type SpurDeps = {
   runtimeFactory?: (opts: Pick<StartSessionOpts, "agent" | "show">) => AgentRuntime
+  worktreeFactory?: (repo: string, runId: string) => WorktreeAllocation
   jevRunner?: (prompt: string) => "allow" | "deny" | null
 }
 
@@ -211,32 +213,36 @@ export async function runSpur(
   const allOutputs: Record<string, string> = {}
   const modelsUsed = new Set<string>()
 
-  const openWorker = (stageId: string, unitId: string, brief: string, pin?: Level): LadderWorker => {
+  const openWorker = (stageId: string, unitId: string, brief: string, pin?: Level, unitCwd = repo): LadderWorker => {
     const level = asLevel(pin, `${stageId}.${unitId}: level`) ?? runLevel
     return ladderWorker(runtime, {
-      agent: spec.agent, cwd: repo, mode: spec.mode, allowedRoots: spec.roots,
+      agent: spec.agent, cwd: unitCwd, mode: spec.mode, allowedRoots: spec.roots,
       brief, command: spec.command, deadlineMs, jevRunner: deps.jevRunner,
       onEvent: (k, p) => {
-        if (k === "model") modelsUsed.add((p as { model: string }).model)
+        if (k === "model") {
+          const mp = p as { model: string; sessionId?: string }
+          modelsUsed.add(mp.model)
+          if (mp.sessionId && !store.getRun(runId)?.session_id) store.updateRun(runId, { session_id: mp.sessionId })
+        }
         store.appendEvent(runId, k, { stageId, unitId, ...(p as object) })
       },
     }, ladders[level], level)
   }
 
-  const runWorkerAndCheck = async (stageId: string, unitId: string, brief: string, check?: string, level?: Level) => {
-    const worker = openWorker(stageId, unitId, brief, level)
+  const runWorkerAndCheck = async (stageId: string, unitId: string, brief: string, check?: string, level?: Level, unitCwd = repo) => {
+    const worker = openWorker(stageId, unitId, brief, level, unitCwd)
     try {
       let res = await worker.prompt(brief)
       const outPath = join(runDir, `${stageId}-${unitId}.txt`)
       writeFileSync(outPath, res.text, "utf8")
       if (check) {
-        const env = { ...opts.env, WHL_UNIT: unitId, WHL_STAGE: stageId, WHL_REPO: repo, WHL_RUN_DIR: runDir, WHL_OUTPUT_FILE: outPath }
-        let chk = await runShell(check, repo, env)
+        const env = { ...opts.env, WHL_UNIT: unitId, WHL_STAGE: stageId, WHL_REPO: unitCwd, WHL_RUN_DIR: runDir, WHL_OUTPUT_FILE: outPath }
+        let chk = await runShell(check, unitCwd, env)
         if (!chk.ok) {
           store.appendEvent(runId, "check_revise", { stageId, unitId, stderr: chk.stderr || chk.stdout })
           res = await worker.prompt(`Stage check failed. Fix and resend.\n\n${(chk.stderr || chk.stdout).slice(0, 1500)}`)
           writeFileSync(outPath, res.text, "utf8")
-          chk = await runShell(check, repo, env)
+          chk = await runShell(check, unitCwd, env)
           if (!chk.ok) throw new Error(`check failed after revise: ${(chk.stderr || chk.stdout).trim()}`)
         }
       }
@@ -262,10 +268,20 @@ export async function runSpur(
         allOutputs[stage.id] = w.text
       } else if (stage.topology === "parallel") {
         const active = stage.units.filter((u) => EFFORT_RANK[u.min_effort ?? "low"] <= EFFORT_RANK[effort])
+        const unitWorktrees: Record<string, { worktree: string; branch?: string }> = {}
         const outcomes = await mapPool(active, slots, async (u) => {
           const brief = stage.preamble ? `${stage.preamble}\n\n${u.brief}` : u.brief
+          let unitCwd = repo
+          if (spec.mode === "worktree") {
+            const alloc = (deps.worktreeFactory ?? allocateWorktree)(repo, `${runId}-${u.id}`)
+            unitCwd = alloc.cwd
+            if (alloc.branch) {
+              unitWorktrees[u.id] = { worktree: alloc.cwd, branch: alloc.branch }
+              store.appendEvent(runId, "unit_worktree", { stageId: stage.id, unitId: u.id, worktree: alloc.cwd, branch: alloc.branch })
+            }
+          }
           try {
-            const w = await runWorkerAndCheck(stage.id, u.id, brief, stage.check, u.level ?? stage.level)
+            const w = await runWorkerAndCheck(stage.id, u.id, brief, stage.check, u.level ?? stage.level, unitCwd)
             return { id: u.id, ok: true, text: w.text }
           } catch (err) {
             return { id: u.id, ok: false, text: "", error: (err as Error).message }
@@ -279,7 +295,7 @@ export async function runSpur(
           if (!o.ok) errs.push(`${o.id}: ${o.error}`)
         }
         const ok = errs.length === 0
-        stageResults.push({ id: stage.id, topology: "parallel", ok, outputs, reason: ok ? undefined : errs.join("; ") })
+        stageResults.push({ id: stage.id, topology: "parallel", ok, outputs, ...(Object.keys(unitWorktrees).length ? { worktrees: unitWorktrees } : {}), reason: ok ? undefined : errs.join("; ") })
         if (!ok) throw new Error(`parallel "${stage.id}" failed: ${errs.join("; ")}`)
       } else if (stage.topology === "exchange") {
         const sessions = new Map<string, LadderWorker>()

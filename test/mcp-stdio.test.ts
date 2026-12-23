@@ -9,7 +9,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 
-test("whl mcp exposes all 11 tools cleanly over real stdio transport", async () => {
+test("whl mcp exposes all 12 tools cleanly over real stdio transport", async () => {
   const whlHome = mkdtempSync(join(tmpdir(), "whl-mcp-stdio-"))
   const teamsDir = resolve(rootDir, "teams")
   const transport = new StdioClientTransport({
@@ -30,6 +30,7 @@ test("whl mcp exposes all 11 tools cleanly over real stdio transport", async () 
       "pr_review",
       "session_consult",
       "spur_run",
+      "team_abort",
       "team_ask",
       "team_expose",
       "team_list",

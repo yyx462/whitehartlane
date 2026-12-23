@@ -58,7 +58,7 @@ export function agentLadders(agent: string): Record<Level, string[]> {
   return ladders[agent]
 }
 
-export function ladderWorker(runtime: AgentRuntime, opts: Omit<StartSessionOpts, "model">, ladder: string[], level: Level): LadderWorker {
+export function ladderWorker(runtime: AgentRuntime, opts: Omit<StartSessionOpts, "model">, ladder: string[], level: Level, shouldStop?: () => boolean): LadderWorker {
   let next = 0
   let lastErr: Error | undefined
   let current: { sess: LiveSession; model: string } | undefined
@@ -94,6 +94,7 @@ export function ladderWorker(runtime: AgentRuntime, opts: Omit<StartSessionOpts,
         } catch (err) {
           await sess.stop().catch(() => {})
           current = undefined
+          if (shouldStop?.()) throw err
           restarted = true
           opts.onEvent?.("model_fallback", { model, error: (err as Error).message })
           if (next >= ladder.length) throw exhausted(err as Error)

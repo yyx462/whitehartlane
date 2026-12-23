@@ -73,14 +73,15 @@ cp models.toml ~/.config/whl/models.toml   # then edit the orders — whl runs n
 
 ---
 
-## MCP Tools (11 tools via `whl mcp`)
+## MCP Tools (12 tools via `whl mcp`)
 
 | Tool | Purpose |
 | --- | --- |
 | `team_list` | List static Team Cards and live exposed sessions (`kind`, `repo` filters) |
 | `team_expose` | Register a live session on the Blackboard so other agents can discover or consult it |
 | `team_ask` | Dispatch a bounded task (`to`, `goal`, `repo`, `mode`, `files`, `constraints`, `wait`, `hop_count`, `show`, `level`) |
-| `team_poll` | Poll status and result branch/text for an async `team_ask` (`msg_id`) |
+| `team_poll` | Supervise one or more async `team_ask` workers (`msg_id` / `msg_ids`, `wait_s`) with live tool activity & stall warnings |
+| `team_abort` | Kill a stalled/off-track worker (`id`, `reason`) while preserving partial progress & worktree |
 | `session_consult` | Query FTS5 knowledge notes first, or run a read-only ACP fork (`acp-fork`) on a pro session |
 | `knowledge_publish` | Save a repo/commit-tagged insight from a session into FTS5 |
 | `knowledge_search` | Search shared knowledge notes across sessions |
@@ -102,6 +103,7 @@ whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--level thinking|simple]
 whl diff <id> [--stat] [--base <ref>]    # Inspect worktree diff for a run or message
 whl reap [<id> | --all] [--force]        # Remove finished whl worktree(s)
 whl status [id]                          # Show recent messages/runs or one detail
+whl abort <id> [--reason <text>]         # Stop a live worker, preserving partial progress & worktree
 whl knowledge search "<query>" [--repo <dir>]
 whl knowledge add --topic <t> --repo <r> --body <b>
 ```
