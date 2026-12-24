@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto"
 import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { mintJobId } from "./jobs.ts"
 import { defaultNotify, type NotifyFn } from "./notify.ts"
 import { asLevel, defaultLevel, refuseDirectModels, type Level } from "./models.ts"
 import { runShell, runSpur, type SpurDeps, type SpurSpec } from "./spur.ts"
@@ -97,6 +98,15 @@ export async function runPrReview(store: Store, req: ReviewRequest, deps: Review
   const agent = req.agent ?? teamCard?.agent ?? "opencode"
   const maxRounds = Math.max(1, req.max_rounds ?? teamCard?.max_rounds ?? 2)
 
+  // An explicit bypass — the pr-review card is `disabled`, or WHL_REVIEW_BYPASS=1. No lens runs, and the Blackboard says
+  // so: the accept carries its reason and a review_bypassed event rather than passing as a real review (INV-4).
+  if (process.env.WHL_REVIEW_BYPASS === "1" || teamCard?.disabled) {
+    const runId = `r-${randomBytes(4).toString("hex")}`
+    store.createRun({ id: runId, kind: "review", team: "pr-review", agent, cwd: repo, status: "done", job_id: mintJobId("pr-review", runId), job_type: "pr-review", summary: "pr_review bypassed (disabled)" })
+    store.appendEvent(runId, "review_bypassed", { env: process.env.WHL_REVIEW_BYPASS === "1", disabled: Boolean(teamCard?.disabled) })
+    return { ok: true, verdict: "accept", round: 0, maxRounds, effort: "low", modelsUsed: [], diffMode: "full", changedLines: 0, blocking: [], advisory: [], runId, reason: "pr_review bypassed (disabled)" }
+  }
+
   const branch = git(repo, ["rev-parse", "--abbrev-ref", "HEAD"])
   const headSha = git(repo, ["rev-parse", "HEAD"])
   const base = req.base ?? detectBase(repo)
@@ -111,7 +121,7 @@ export async function runPrReview(store: Store, req: ReviewRequest, deps: Review
 
   if (priorRejects >= maxRounds) {
     const runId = `r-${randomBytes(4).toString("hex")}`
-    store.createRun({ id: runId, kind: "review", team: "pr-review", agent, cwd: repo, status: "round_cap_reached", summary: `Cap ${maxRounds} reached on ${branch}` })
+    store.createRun({ id: runId, kind: "review", team: "pr-review", agent, cwd: repo, status: "round_cap_reached", job_id: mintJobId("pr-review", runId), job_type: "pr-review", summary: `Cap ${maxRounds} reached on ${branch}` })
     store.appendEvent(runId, "review_meta", { branch, headSha, base, verdict: "round_cap_reached", round, maxRounds })
     ;(deps.notify ?? defaultNotify)("whl pr-review: round cap", `${branch} reached ${maxRounds} rejected rounds`, `whl:review-cap:${repo}:${branch}`)
     return { ok: false, verdict: "round_cap_reached", round, maxRounds, effort: "low", modelsUsed: [], diffMode: "full", changedLines: 0, blocking: [], advisory: [], runId, reason: `Round cap (${maxRounds}) reached` }
@@ -138,7 +148,7 @@ export async function runPrReview(store: Store, req: ReviewRequest, deps: Review
 
   if (changedLines === 0) {
     const runId = `r-${randomBytes(4).toString("hex")}`
-    store.createRun({ id: runId, kind: "review", team: "pr-review", agent, cwd: repo, status: "done", summary: "empty-diff accept" })
+    store.createRun({ id: runId, kind: "review", team: "pr-review", agent, cwd: repo, status: "done", job_id: mintJobId("pr-review", runId), job_type: "pr-review", summary: "empty-diff accept" })
     store.appendEvent(runId, "review_meta", { branch, headSha, base, verdict: "accept", effort, round, changedLines: 0 })
     return { ok: true, verdict: "accept", round, maxRounds, effort, modelsUsed: [], diffMode, changedLines: 0, blocking: [], advisory: [], runId, reason: "empty-diff" }
   }

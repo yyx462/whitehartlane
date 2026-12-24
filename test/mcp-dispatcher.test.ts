@@ -67,15 +67,17 @@ test("MCP server + dispatcher handles team_expose, team_list, team_ask sync/asyn
     assert.equal(asked.ok, true)
     assert.equal(asked.status, "done")
     assert.match(asked.resultText, /@yyx-ship/)
-    assert.equal(store.getRun(asked.runId)?.job_id, asked.runId, "a team_ask without job_id is its own job")
+    assert.match(store.getRun(asked.runId)?.job_id ?? "", /^\d{8}-\d{6}-check-diff$/, "a team_ask without job_id mints one from its goal")
+    assert.equal(store.getRun(asked.runId)?.job_type, "solo")
 
+    const swarmJob = "20261224-090000-swarm-one"
     const asyncAsk = parseToolJson(await client.callTool({
       name: "team_ask",
-      arguments: { to: "fake-review", goal: "Async check", repo, mode: "worktree", wait: false, job_id: "job-swarm-1" },
+      arguments: { to: "fake-review", goal: "Async check", repo, mode: "worktree", wait: false, job_id: swarmJob },
     }))
     assert.equal(asyncAsk.status, "running")
 
-    let polled: { message: { status: string; result_branch?: string }; run: { job_id: string } | null } | null = null
+    let polled: { message: { status: string; result_branch?: string }; run: { job_id: string; job_type: string } | null } | null = null
     for (let i = 0; i < 40; i++) {
       polled = parseToolJson(await client.callTool({ name: "team_poll", arguments: { msg_id: asyncAsk.msgId } }))
       if (polled?.message.status === "done") break
@@ -83,7 +85,8 @@ test("MCP server + dispatcher handles team_expose, team_list, team_ask sync/asyn
     }
     assert.equal(polled?.message.status, "done")
     assert.ok(polled?.message.result_branch?.startsWith("whl-r-"))
-    assert.equal(polled?.run?.job_id, "job-swarm-1", "an explicit job_id is recorded on the run and comes back through team_poll")
+    assert.equal(polled?.run?.job_id, swarmJob, "an explicit job_id is recorded on the run and comes back through team_poll")
+    assert.equal(polled?.run?.job_type, "custom", "an explicit job the caller did not type is a custom job")
 
     const capped = parseToolJson(await client.callTool({
       name: "team_ask",
@@ -270,6 +273,71 @@ test("a dispatched task that keeps working past the deadline finishes (r-7b0d4e3
     assert.equal(res.resultText, "streamed")
     assert.equal(store.getRun(res.runId!)?.status, "done")
   } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test("team_ask lints a caller's job_id against YYYYMMDD-HHMMSS-<slug>, types the run, and refuses a bad one before recording anything", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-mcp-job-"))
+  const store = openStore(":memory:")
+  for (const name of ["fake-review", "pr-review"]) {
+    store.upsertTeam({ name, kind: "static", description: `Fake ${name}`, agent: "custom", command: ["node", fakeAgentPath], skills: [], roots: [], mode: "readonly", accepts_followup: false })
+  }
+  let starts = 0
+  const server = createWhlMcpServer(store, {
+    runtimeFactory: () => ({
+      async start() {
+        starts++
+        return { sessionId: `s-${starts}`, sessionMode: "new", async prompt() { return { text: "ok", stopReason: "end_turn" } }, async stop() {} }
+      },
+    }),
+  })
+  const [clientTx, serverTx] = InMemoryTransport.createLinkedPair()
+  const client = new Client({ name: "test-client", version: "1.0.0" })
+  type Reply = { isError?: boolean; content: Array<{ text?: string }> }
+  const ask = (args: Record<string, unknown>) =>
+    client.callTool({ name: "team_ask", arguments: { to: "fake-review", repo, wait: true, ...args } }) as Promise<Reply>
+  const runOf = (r: Reply) => store.getRun(parseToolJson(r).runId as string)
+  try {
+    await Promise.all([server.connect(serverTx), client.connect(clientTx)])
+
+    // Omitted: minted from the goal (@skills dropped) and typed solo — a standalone run gets a readable title, never a bare "worker".
+    const minted = runOf(await ask({ goal: "@tdd Check diff" }))
+    assert.match(minted?.job_id ?? "", /^\d{8}-\d{6}-check-diff$/)
+    assert.equal(minted?.job_type, "solo")
+
+    // Explicit: kept verbatim; typed as given, else custom because the caller grouped it themselves.
+    const typed = runOf(await ask({ goal: "Ship it", job_id: "20261224-090000-nightly-eta", job_type: "gantt" }))
+    assert.equal(typed?.job_id, "20261224-090000-nightly-eta")
+    assert.equal(typed?.job_type, "gantt")
+    assert.equal(runOf(await ask({ goal: "Ship it", job_id: "20261224-090000-nightly-eta" }))?.job_type, "custom")
+    const review = runOf(await ask({ goal: "Review it", job_id: "20261224-090000-pr-review", job_type: "pr-review" }))
+    assert.equal(review?.job_type, "pr-review", "the pr-review card name is a legal slug when the job IS a pr review")
+
+    // Refused before any message, run, or session: other shapes, generic words, Team Card names, unknown types.
+    const before = { messages: store.listMessages(50).length, runs: store.listRuns(50).length, starts }
+    for (const bad of [
+      { job_id: "job-alpha" },
+      { job_id: "20261224-fix-modal" },
+      { job_id: "20261224-090000-test" },
+      { job_id: "20261224-090000-fake-review" },
+      { job_id: "20261224-090000-pr-review" },
+      { job_type: "history" },
+      { job_type: "bogus" },
+    ]) {
+      const refused = await ask({ goal: "Anything", ...bad })
+      assert.equal(refused.isError, true, JSON.stringify(bad))
+      assert.match(refused.content[0].text ?? "", /job_id|job_type/, JSON.stringify(bad))
+    }
+    assert.deepEqual(
+      { messages: store.listMessages(50).length, runs: store.listRuns(50).length, starts },
+      before,
+      "a refused job_id/job_type records no message, run, or session",
+    )
+  } finally {
+    await client.close().catch(() => {})
+    await server.close().catch(() => {})
     store.close()
     rmSync(repo, { recursive: true, force: true })
   }

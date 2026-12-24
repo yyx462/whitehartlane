@@ -48,6 +48,9 @@ test("consultSession forks read-only, denies writes, caches to FTS5, and Decisio
     assert.equal(live.session_id, "ses_pro_1-fork")
     assert.match(live.answer ?? "", /write:reject_once/)
     assert.ok(live.knowledge_id)
+    // The consult's run row carries a job minted from the question, typed solo — the same contract as every other door.
+    assert.match(store.getRun(live.run_id!)?.job_id ?? "", /^\d{8}-\d{6}-test-write-deny/)
+    assert.equal(store.getRun(live.run_id!)?.job_type, "solo")
 
     // 4. Subsequent cache-only consult hits FTS5 with 0 runtime spawns
     let runtimeCalled = false

@@ -261,7 +261,9 @@ test("a parallel spur gives each worker its own runs row — own session, pid an
     const children = rows.filter((r) => r.kind === "spur-unit")
     assert.equal(rows.length, 3, "one parent row plus one child row per worker")
     assert.equal(rows.find((r) => r.id === res.runId)?.kind, "spur")
-    assert.ok(rows.every((r) => r.job_id === res.runId), "the parent and every spur-unit child share one job_id, so acp-board groups them")
+    assert.match(res.jobId, /^\d{8}-\d{6}-units$/, "a spur mints one timestamped job id from its name")
+    assert.ok(rows.every((r) => r.job_id === res.jobId), "the parent and every spur-unit child share one job_id, so acp-board groups them")
+    assert.ok(rows.every((r) => r.job_type === "custom"), "and one job_type")
     assert.deepEqual(children.map((c) => `${c.id} | ${c.team} | ${c.agent} | ${c.cwd} | ${c.session_id} | ${c.status}`).sort(), [
       `${res.runId}-build-api | swarm:build:api | custom | ${repo} | ses-api | done`,
       `${res.runId}-build-ui | swarm:build:ui | custom | ${repo} | ses-ui | done`,
@@ -670,6 +672,50 @@ test("spur DAG stops scheduling new stages on failure and drains in-flight worke
     assert.match(res.reason ?? "", /0a boom/)
     assert.deepEqual([...new Set(started)].sort(), ["0a", "0c"], "dependent stages 0b/lock must never start after 0a fails")
     assert.ok(slowEndedAt > 0 && slowEndedAt <= returnedAt, "INV-1: in-flight stage 0c must finish before runSpur returns")
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test("a [spur].type is typed by the fixed vocabulary, and a spur may not be named by a generic slug (pr-review only for a review run)", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-spur-job-"))
+  const store = openStore(":memory:")
+  let starts = 0
+  const rt: AgentRuntime = {
+    async start() { starts++; return { sessionId: "s", sessionMode: "new", async prompt() { return { text: "ok", stopReason: "end_turn" } }, async stop() {} } },
+  }
+  const toml = (type: string) => `[spur]\nname = "gantt-prep"\nagent = "opencode"\ntype = "${type}"\n[[stage]]\nid = "g"\ntopology = "gate"\nrun = "true"\n`
+  try {
+    assert.equal(parseSpurToml(toml("gantt")).type, "gantt")
+    assert.throws(() => parseSpurToml(toml("history")), /\[spur\]\.type: unknown job_type "history"/)
+    assert.throws(() => parseSpurToml(toml("swarm")), /\[spur\]\.type: unknown job_type "swarm"/)
+
+    const staged = await runSpur(store, parseSpurToml(toml("gantt")), { repo }, { runtimeFactory: () => rt })
+    assert.equal(staged.ok, true, staged.reason)
+    assert.match(staged.jobId, /^\d{8}-\d{6}-gantt-prep$/)
+    assert.equal(store.getRun(staged.runId)?.job_id, staged.jobId)
+    assert.equal(store.getRun(staged.runId)?.job_type, "gantt", "the TOML's type reaches the run row (INV-2)")
+
+    // A review run may wear the pr-review card's name as its slug and type; no other spur may.
+    const review = await runSpur(store, { ...solo(), name: "pr-review" }, { repo, runKind: "review" }, { runtimeFactory: () => rt })
+    assert.equal(review.ok, true, review.reason)
+    assert.match(review.jobId, /^\d{8}-\d{6}-pr-review$/)
+    assert.equal(store.getRun(review.runId)?.job_type, "pr-review")
+
+    // An inline spec (spur_run's `spec`) meets the same validator: the TOML parser is not the only door.
+    const inline = await runSpur(store, { ...solo(), name: "typed-inline", type: "gantt" }, { repo }, { runtimeFactory: () => rt })
+    assert.equal(store.getRun(inline.runId)?.job_type, "gantt")
+    await assert.rejects(
+      runSpur(store, { ...solo(), name: "typed-bad", type: "history" } as unknown as SpurSpec, { repo }, { runtimeFactory: () => rt }),
+      /\[spur\]\.type: unknown job_type "history"/,
+    )
+
+    const before = { runs: store.listRuns().length, starts }
+    for (const name of ["worker", "research", "test", "pr-review"]) {
+      await assert.rejects(runSpur(store, { ...solo(), name }, { repo }, { runtimeFactory: () => rt }), new RegExp(`name "${name}" is reserved`))
+    }
+    assert.deepEqual({ runs: store.listRuns().length, starts }, before, "a refused name creates no run row and starts no worker")
   } finally {
     store.close()
     rmSync(repo, { recursive: true, force: true })
