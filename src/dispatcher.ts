@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { mintJobId, validateJobId, validateJobType, type JobType } from "./jobs.ts"
 import { agentLadders, asLevel, defaultLevel, ladderWorker, refuseDirectModels, type Level } from "./models.ts"
 import { defaultNotify, type NotifyFn } from "./notify.ts"
 import { createRuntime, type AgentRuntime, type StartSessionOpts } from "./runtime.ts"
@@ -29,6 +30,7 @@ export type DispatchRequest = {
   keep?: boolean
   resume_session_id?: string
   job_id?: string
+  job_type?: JobType
 }
 
 export type DispatchResult = {
@@ -101,6 +103,12 @@ export async function dispatchTask(store: Store, req: DispatchRequest, deps: Dis
   const level = asLevel(req.level, "team_ask level") ?? asLevel(team.level, `team card "${team.name}" level`) ?? defaultLevel(team.effort ?? "medium")
 
   const runId = `r-${randomBytes(4).toString("hex")}`
+  // One owner of the run's job (INV-3): an explicit job_id must already be the YYYYMMDD-HHMMSS-<slug> contract and may
+  // not wear a Team Card's name; an omitted one is minted from the goal. A grouped job is "custom" unless the caller types it.
+  const jobType = validateJobType(req.job_type, "team_ask job_type") ?? (req.job_id ? "custom" : "solo")
+  const jobId = req.job_id
+    ? validateJobId(req.job_id, store.listTeams({ kind: "static" }).map((t) => t.name).filter((n) => n !== "pr-review" || jobType !== "pr-review"))
+    : mintJobId(req.goal, runId)
   store.enqueueMessage({
     id: msgId,
     parent_id: req.parent_id,
@@ -140,7 +148,8 @@ export async function dispatchTask(store: Store, req: DispatchRequest, deps: Dis
     cwd,
     worktree,
     status: "running",
-    job_id: req.job_id ?? runId,
+    job_id: jobId,
+    job_type: jobType,
   })
 
   const brief = buildWorkerPrompt({ ...req, mode }, team)

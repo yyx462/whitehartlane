@@ -35,6 +35,8 @@ test("pr-review enforces auto-effort, INV-8 proof gate, delta diff, round cap, a
     const emptyRes = await runPrReview(store, { repo, agent: "custom", command: ["node", fakeAgentPath] })
     assert.equal(emptyRes.verdict, "accept")
     assert.equal(emptyRes.changedLines, 0)
+    assert.equal(store.getRun(emptyRes.runId)?.job_type, "pr-review", "an empty-diff review row is typed pr-review, not the store's solo default")
+    assert.match(store.getRun(emptyRes.runId)?.job_id ?? "", /^\d{8}-\d{6}-pr-review$/, "and carries a minted, contract-shaped job id")
 
     // Feature branch with small bug commit -> auto-effort picks "low"
     git(repo, ["checkout", "-b", "feat-bug"])
@@ -72,6 +74,8 @@ test("pr-review enforces auto-effort, INV-8 proof gate, delta diff, round cap, a
     })
     assert.equal(rCap.verdict, "round_cap_reached")
     assert.equal(rCap.modelsUsed.length, 0)
+    assert.equal(store.getRun(rCap.runId)?.job_type, "pr-review", "a round-cap review row is typed pr-review too")
+    assert.match(store.getRun(rCap.runId)?.job_id ?? "", /^\d{8}-\d{6}-pr-review$/)
     assert.equal(notices.length, 1)
 
     // MCP pr_review + spur_run smoke
@@ -176,6 +180,71 @@ test("every lens brief carries the time budget — the v1 rail's #321 line that 
       assert.match(brief, /then return the JSON array and STOP/)
     }
   } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test("pr_review is bypassed honestly — a recorded review_bypassed run, no lens started — when the card is disabled or WHL_REVIEW_BYPASS=1", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-rev-bypass-"))
+  const store = openStore(":memory:")
+  let starts = 0
+  // No lens can ever start here: a review that is NOT bypassed must fail loudly (INV-4), never read as "accept".
+  const noLens: AgentRuntime = { async start() { starts++; throw new Error("no lens may start under a bypass") } }
+  const card = (disabled: boolean) =>
+    store.upsertTeam({ name: "pr-review", kind: "static", description: "Parked", agent: "custom", command: ["node", fakeAgentPath], skills: [], roots: [], mode: "readonly", accepts_followup: false, disabled })
+  const review = () => runPrReview(store, { repo, base: "master" }, { runtimeFactory: () => noLens })
+  const prev = process.env.WHL_REVIEW_BYPASS
+  try {
+    git(repo, ["init", "-b", "master"])
+    git(repo, ["config", "user.email", "test@example.com"])
+    git(repo, ["config", "user.name", "Test"])
+    writeFileSync(join(repo, "math.js"), "export const add = (a, b) => a + b\n")
+    git(repo, ["add", "."])
+    git(repo, ["commit", "-m", "init"])
+    git(repo, ["checkout", "-b", "feat-bug"])
+    writeFileSync(join(repo, "math.js"), "export const add = (a, b) => a - b\n")
+    git(repo, ["add", "."])
+    git(repo, ["commit", "-m", "buggy math"])
+
+    // Control: an enabled card with the switch off really tries to review the diff.
+    card(false)
+    delete process.env.WHL_REVIEW_BYPASS
+    assert.equal((await review()).verdict, "error")
+    assert.ok(starts > 0, "the control review starts lenses")
+
+    // A disabled card bypasses: accept is returned with the reason spelled out and recorded on the Blackboard.
+    starts = 0
+    card(true)
+    const parked = await review()
+    assert.deepEqual(parked, {
+      ok: true, verdict: "accept", round: 0, maxRounds: 2, effort: "low", modelsUsed: [], diffMode: "full", changedLines: 0,
+      blocking: [], advisory: [], runId: parked.runId, reason: "pr_review bypassed (disabled)",
+    })
+    const row = store.getRun(parked.runId)!
+    assert.deepEqual(
+      { kind: row.kind, team: row.team, status: row.status, summary: row.summary, job_type: row.job_type },
+      { kind: "review", team: "pr-review", status: "done", summary: "pr_review bypassed (disabled)", job_type: "pr-review" },
+    )
+    assert.match(row.job_id, /^\d{8}-\d{6}-pr-review$/)
+    assert.deepEqual(store.listEvents(parked.runId).map((e) => [e.kind, e.payload]), [["review_bypassed", { env: false, disabled: true }]])
+    assert.equal(starts, 0, "a bypassed review starts no lens")
+
+    // The env switch bypasses an enabled card the same way, and says so.
+    card(false)
+    process.env.WHL_REVIEW_BYPASS = "1"
+    const switched = await review()
+    assert.equal(switched.reason, "pr_review bypassed (disabled)")
+    assert.deepEqual(store.listEvents(switched.runId).map((e) => [e.kind, e.payload]), [["review_bypassed", { env: true, disabled: false }]])
+    assert.equal(starts, 0)
+
+    // Only the literal "1" is a bypass.
+    process.env.WHL_REVIEW_BYPASS = "true"
+    assert.equal((await review()).verdict, "error")
+    assert.ok(starts > 0)
+  } finally {
+    if (prev === undefined) delete process.env.WHL_REVIEW_BYPASS
+    else process.env.WHL_REVIEW_BYPASS = prev
     store.close()
     rmSync(repo, { recursive: true, force: true })
   }

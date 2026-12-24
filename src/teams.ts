@@ -10,7 +10,7 @@ const VALID_AGENTS = new Set(["opencode", "claude", "codex", "gemini", "pi", "gr
 const VALID_EFFORT = new Set(["low", "medium", "high"])
 const ALLOWED_KEYS = new Set([
   "name", "description", "agent", "level", "effort", "max_rounds",
-  "skills", "roots", "mode", "spur", "command",
+  "skills", "roots", "mode", "spur", "command", "disabled",
 ])
 
 function asStringArray(val: unknown, field: string, source: string): string[] {
@@ -49,6 +49,9 @@ export function parseTeamCard(tomlText: string, sourcePath: string): Omit<TeamRe
   if (raw.spur !== undefined && typeof raw.spur !== "string") {
     throw new Error(`${sourcePath}: "spur" must be a string`)
   }
+  if (raw.disabled !== undefined && typeof raw.disabled !== "boolean") {
+    throw new Error(`${sourcePath}: "disabled" must be a boolean`)
+  }
   const command = raw.command !== undefined ? asStringArray(raw.command, "command", sourcePath) : undefined
   if (command && raw.agent !== "custom") {
     throw new Error(`${sourcePath}: "command" is only allowed when agent = "custom"`)
@@ -70,6 +73,7 @@ export function parseTeamCard(tomlText: string, sourcePath: string): Omit<TeamRe
     mode: mode as RunMode,
     spur_path: raw.spur as string | undefined,
     accepts_followup: false,
+    disabled: raw.disabled as boolean | undefined,
     command,
   }
 }

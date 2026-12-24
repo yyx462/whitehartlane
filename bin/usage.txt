@@ -3,7 +3,7 @@ Usage:
   whl mcp                                  Start stdio MCP server
   whl teams                                Sync and list static + live teams
   whl models                               Print the model ladders whl may use (per agent: thinking, simple)
-  whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--level thinking|simple] [--mode readonly|worktree] [--file <p>...] [--job <id>] [--show] [--keep] [--async]
+  whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--level thinking|simple] [--mode readonly|worktree] [--file <p>...] [--job <id>] [--type solo|partners|seminar|gantt|pr-review|custom] [--show] [--keep] [--async]
   whl status [id]                          Show recent messages/runs or one message detail
   whl abort <id> [--reason <text>]         Stop a live worker, preserving partial progress & worktree
   whl consult <team> <question> [--skip-cache]
@@ -21,3 +21,10 @@ Models: whl never takes a model id — --model, model =, fallback_models = are r
   --agent <a> must name a table there. A model that fails to start, or whose prompt dies, is skipped for the next rung
   automatically (a model_fallback event); when every rung fails the reason lists them — fix or reorder the ladder and
   rerun the same command. `whl status <runId>` shows the model each unit ran on.
+
+Jobs: a run's job_id is YYYYMMDD-HHMMSS-<slug> (e.g. 20261224-153000-fix-modal): local time, then 3..24 chars of [a-z0-9-]
+  starting with a letter or digit, saying what the job does. A generic slug (worker, research, reviewer, test, job, task, spur,
+  default, history) or a Team Card's name is refused. Omit --job and whl mints one from the goal (@skills dropped).
+  --type is one of solo (default with no --job), custom (default with --job), partners, seminar, gantt, pr-review.
+  A pr-review Team Card with `disabled = true` (or WHL_REVIEW_BYPASS=1) makes `whl review` skip the lenses: it records a
+  `review_bypassed` run and returns accept with reason "pr_review bypassed (disabled)".

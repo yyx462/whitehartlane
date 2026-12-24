@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { parse as parseToml } from "smol-toml"
+import { isReservedSlug, mintJobId, validateJobType, type JobType } from "./jobs.ts"
 import { agentLadders, asLevel, defaultLevel, ladderWorker, refuseDirectModels, type Level } from "./models.ts"
 import { createRuntime, type AgentRuntime, type StartSessionOpts } from "./runtime.ts"
 import type { EffortLevel, RunMode, Store } from "./store.ts"
@@ -20,7 +21,7 @@ export type SpurStage =
 
 export type SpurSpec = {
   name: string; agent: string; level?: Level; effort: EffortLevel; max_rounds: number
-  slots: number; deadline_s: number; mode: RunMode; roots: string[]; command?: string[]; stages: SpurStage[]
+  slots: number; deadline_s: number; mode: RunMode; roots: string[]; command?: string[]; type?: JobType; stages: SpurStage[]
 }
 export type SpurRunOpts = {
   repo: string; level?: Level; effort?: EffortLevel; max_rounds?: number; slots?: number
@@ -28,7 +29,7 @@ export type SpurRunOpts = {
 }
 export type StageResult = { id: string; topology: string; ok: boolean; outputs: Record<string, string>; worktrees?: Record<string, { worktree: string; branch?: string }>; reason?: string }
 export type SpurResult = {
-  ok: boolean; runId: string; status: "done" | "failed"; effort: EffortLevel
+  ok: boolean; runId: string; jobId: string; status: "done" | "failed"; effort: EffortLevel
   modelsUsed: string[]; stages: StageResult[]; outputs: Record<string, string>; reason?: string
 }
 export type SpurDeps = {
@@ -38,7 +39,7 @@ export type SpurDeps = {
 }
 
 const EFFORT_RANK: Record<EffortLevel, number> = { low: 1, medium: 2, high: 3 }
-const ALLOWED_TOP = new Set(["name", "agent", "level", "effort", "max_rounds", "slots", "deadline_s", "mode", "roots", "command"])
+const ALLOWED_TOP = new Set(["name", "agent", "level", "effort", "max_rounds", "slots", "deadline_s", "mode", "roots", "command", "type"])
 const ALLOWED_STAGE = new Set(["id", "topology", "run", "brief", "preamble", "units", "members", "max_turns", "check", "level", "depends_on"])
 
 function parseDependsOn(raw: unknown, ctx: string): string[] | undefined {
@@ -125,7 +126,8 @@ export function parseSpurToml(tomlText: string, source = "spur.toml"): SpurSpec 
     level: asLevel(hdr.level, `${source} [spur].level`), effort: (hdr.effort as EffortLevel) ?? "medium",
     max_rounds: (hdr.max_rounds as number) ?? 2, slots: (hdr.slots as number) ?? 3,
     deadline_s: (hdr.deadline_s as number) ?? 600, mode: (hdr.mode as RunMode) ?? "readonly",
-    roots: (hdr.roots as string[]) ?? [], command: hdr.command as string[] | undefined, stages,
+    roots: (hdr.roots as string[]) ?? [], command: hdr.command as string[] | undefined,
+    type: validateJobType(hdr.type, `${source} [spur].type`), stages,
   }
 }
 
@@ -207,11 +209,18 @@ export async function runSpur(
   let ladders: Record<Level, string[]>
   const runLevel = asLevel(opts.level, "--level") ?? asLevel(spec.level, "[spur].level") ?? defaultLevel(effort)
 
+  const name = spec.name.trim()
+  if (isReservedSlug(name, opts.runKind === "review" ? [] : ["pr-review"])) {
+    throw new Error(`[spur].name "${name}" is reserved — name the job for what it does, as YYYYMMDD-HHMMSS-<slug> (only a review run is called pr-review)`)
+  }
   const runId = `r-${randomBytes(4).toString("hex")}`
+  // One job for the whole spur: the parent and every spur-unit child carry the same minted id and type, so acp-board groups them.
+  const jobId = mintJobId(name, runId)
+  const jobType: JobType = opts.runKind === "review" ? "pr-review" : validateJobType(spec.type, "[spur].type") ?? "custom"
   const ownedRunDir = !opts.runDir
   const runDir = opts.runDir ?? join(tmpdir(), `whl-spur-${runId}`)
   mkdirSync(runDir, { recursive: true })
-  store.createRun({ id: runId, kind: opts.runKind ?? "spur", team: opts.team ?? spec.name, agent: spec.agent, cwd: repo, status: "running", job_id: runId })
+  store.createRun({ id: runId, kind: opts.runKind ?? "spur", team: opts.team ?? spec.name, agent: spec.agent, cwd: repo, status: "running", job_id: jobId, job_type: jobType })
 
   const runtime = (deps.runtimeFactory ?? createRuntime)({ agent: spec.agent, show: false })
   const stageResults: StageResult[] = []
@@ -221,7 +230,7 @@ export async function runSpur(
   const openWorker = (stageId: string, unitId: string, brief: string, pin?: Level, unitCwd = repo) => {
     const level = asLevel(pin, `${stageId}.${unitId}: level`) ?? runLevel
     const id = `${runId}-${stageId}${unitId === "solo" ? "" : `-${unitId}`}`
-    store.createRun({ id, kind: "spur-unit", team: `${opts.team ?? spec.name}:${stageId}${unitId === "solo" ? "" : `:${unitId}`}`, agent: spec.agent, cwd: unitCwd, worktree: unitCwd !== repo ? unitCwd : undefined, status: "running", job_id: runId })
+    store.createRun({ id, kind: "spur-unit", team: `${opts.team ?? spec.name}:${stageId}${unitId === "solo" ? "" : `:${unitId}`}`, agent: spec.agent, cwd: unitCwd, worktree: unitCwd !== repo ? unitCwd : undefined, status: "running", job_id: jobId, job_type: jobType })
     const worker = ladderWorker(runtime, {
       agent: spec.agent, cwd: unitCwd, mode: spec.mode, allowedRoots: spec.roots,
       brief, command: spec.command, deadlineMs, jevRunner: deps.jevRunner,
@@ -409,12 +418,12 @@ export async function runSpur(
       if (firstError) throw firstError
     }
     store.updateRun(runId, { status: "done", summary: `spur ${spec.name} done (${stageResults.length} stages)` })
-    return { ok: true, runId, status: "done", effort, modelsUsed: [...modelsUsed], stages: stageResults, outputs: allOutputs }
+    return { ok: true, runId, jobId, status: "done", effort, modelsUsed: [...modelsUsed], stages: stageResults, outputs: allOutputs }
   } catch (err) {
     const reason = (err as Error).message
     store.appendEvent(runId, "error", { reason })
     store.updateRun(runId, { status: "failed", summary: reason.slice(0, 500) })
-    return { ok: false, runId, status: "failed", effort, modelsUsed: [...modelsUsed], stages: stageResults, outputs: allOutputs, reason }
+    return { ok: false, runId, jobId, status: "failed", effort, modelsUsed: [...modelsUsed], stages: stageResults, outputs: allOutputs, reason }
   } finally {
     if (ownedRunDir) rmSync(runDir, { recursive: true, force: true })
   }

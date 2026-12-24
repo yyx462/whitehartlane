@@ -27,6 +27,12 @@ test("teams parser validates fields, refuses unknown keys (INV-2), and syncs to 
       () => parseTeamCard(`name = "BadName"\ndescription = "x"\nagent = "claude"\n`, "bad2.toml"),
       /"name" must match/,
     )
+    assert.throws(
+      () => parseTeamCard(`name = "bad5"\ndescription = "x"\nagent = "claude"\ndisabled = "yes"\n`, "bad5.toml"),
+      /"disabled" must be a boolean/,
+    )
+    assert.equal(parseTeamCard(`name = "on"\ndescription = "x"\nagent = "claude"\n`, "on.toml").disabled, undefined)
+    assert.equal(parseTeamCard(`name = "off"\ndescription = "x"\nagent = "claude"\ndisabled = true\n`, "off.toml").disabled, true)
 
     writeFileSync(
       join(dir, "emil-ui.toml"),
@@ -37,11 +43,13 @@ test("teams parser validates fields, refuses unknown keys (INV-2), and syncs to 
         `skills = ["@emil-design-eng", "@animate"]`,
         `roots = ["~/.vista"]`,
         `mode = "worktree"`,
+        `disabled = true`,
       ].join("\n"),
     )
     const synced = syncStaticTeams(store, [dir])
     assert.equal(synced.length, 1)
     assert.deepEqual(store.getTeam("emil-ui")?.skills, ["@emil-design-eng", "@animate"])
+    assert.equal(store.getTeam("emil-ui")?.disabled, true, "a card's disabled reaches the Blackboard (INV-2)")
   } finally {
     store.close()
     rmSync(dir, { recursive: true, force: true })

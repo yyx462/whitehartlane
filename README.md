@@ -79,7 +79,7 @@ cp models.toml ~/.config/whl/models.toml   # then edit the orders — whl runs n
 | --- | --- |
 | `team_list` | List static Team Cards and live exposed sessions (`kind`, `repo` filters) |
 | `team_expose` | Register a live session on the Blackboard so other agents can discover or consult it |
-| `team_ask` | Dispatch a bounded task (`to`, `goal`, `repo`, `mode`, `files`, `constraints`, `wait`, `hop_count`, `show`, `level`) |
+| `team_ask` | Dispatch a bounded task (`to`, `goal`, `repo`, `mode`, `files`, `constraints`, `wait`, `hop_count`, `show`, `level`, `job_id`, `job_type`) |
 | `team_poll` | Supervise one or more async `team_ask` workers (`msg_id` / `msg_ids`, `wait_s`) with live tool activity & stall warnings |
 | `team_abort` | Kill a stalled/off-track worker (`id`, `reason`) while preserving partial progress & worktree |
 | `session_consult` | Query FTS5 knowledge notes first, or run a read-only ACP fork (`acp-fork`) on a pro session |
@@ -96,7 +96,7 @@ cp models.toml ~/.config/whl/models.toml   # then edit the orders — whl runs n
 whl mcp                                  # Start stdio MCP server
 whl teams                                # Sync and list static + live teams
 whl models                               # Print the model ladders whl may use (per agent: thinking, simple)
-whl ask <team> "<goal>" [--repo <dir>] [--mode readonly|worktree] [--level thinking|simple] [--file <p>...] [--show] [--async]
+whl ask <team> "<goal>" [--repo <dir>] [--mode readonly|worktree] [--level thinking|simple] [--file <p>...] [--job <id>] [--type solo|partners|seminar|gantt|pr-review|custom] [--show] [--async]
 whl consult <team> "<question>" [--skip-cache]
 whl spur <file.toml> [--repo <dir>] [--level thinking|simple] [--effort low|medium|high] [--max-rounds N] [--slots N]
 whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--level thinking|simple] [--effort low|medium|high|auto] [--max-rounds N]
@@ -123,7 +123,11 @@ roots = ["~/.vista"]
 mode = "worktree"
 ```
 
-Optional Team Card fields: `level` (`"thinking" | "simple"`), `effort` (`"low" | "medium" | "high"`), `max_rounds`, `spur`, `command` (only when `agent = "custom"`).
+Optional Team Card fields: `level` (`"thinking" | "simple"`), `effort` (`"low" | "medium" | "high"`), `max_rounds`, `spur`, `command` (only when `agent = "custom"`), `disabled` (boolean; on the `pr-review` card it switches `pr_review` to an explicit, recorded bypass).
+
+## Jobs (`job_id` / `job_type`)
+
+Every run row carries a job. `job_id` is `YYYYMMDD-HHMMSS-<slug>` (e.g. `20261224-153000-fix-modal`): local time, then 3..24 chars of `[a-z0-9-]` starting with a letter or digit, saying what the job does. A caller's `--job` / `job_id` must already match that contract, and its slug may be neither a generic word (`worker`, `research`, `reviewer`, `test`, `job`, `task`, `spur`, `default`, `history`) nor a static Team Card's name (`pr-review` only when the job *is* a `pr-review`). Omit it and `whl` mints one — `team_ask` from the goal (`@skills` dropped), a spur from `[spur].name`, `pr_review`'s own rows (bypass, empty diff, round cap) as `…-pr-review`, `session_consult` from the question — so a standalone run reads as `20261224-153000-check-diff`, never a bare run id. `job_type` is one of `solo` (default when `job_id` is omitted), `custom` (default with an explicit `job_id`), `partners`, `seminar`, `gantt`, `pr-review`; `history` is reserved for rows written before types existed. A spur mints one job id from `[spur].name` (`type = "..."` optional) and stamps it on the parent row and every `spur-unit` child, so `acp-board` groups them. One owner: `src/jobs.ts` (`INV-3`).
 
 ---
 
@@ -167,6 +171,7 @@ One unified engine (`src/spur.ts`) supports four stage topologies executed seque
 - **Delta diffs & empty-diff skip:** Empty diffs accept immediately (0 LLM calls); round 2+ diffs only `priorHead..HEAD`.
 - **Proof gate (`INV-8`):** `P0`/`P1` findings block **only** when their `repro_cmd` fails twice on HEAD; unproven findings stay advisory.
 - **Round cap:** Reaching `max_rounds` rejects returns `round_cap_reached` with 0 LLM calls and triggers a `notify` Decision Gate.
+- **Explicit bypass, never a silent one:** a `pr-review` card with `disabled = true` (or `WHL_REVIEW_BYPASS=1`) skips the lenses entirely — no git, no lens, 0 LLM calls — and returns `accept` carrying `reason: "pr_review bypassed (disabled)"`, a `done` review run typed `pr-review`, and a `review_bypassed` event naming which switch fired. The bypass is on the Blackboard, so it never passes for a real review (`INV-4`).
 
 ---
 

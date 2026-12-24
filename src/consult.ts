@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto"
 import { resolve } from "node:path"
+import { mintJobId } from "./jobs.ts"
 import { createRuntime, type AgentRuntime, type StartSessionOpts } from "./runtime.ts"
 import type { KnowledgeRecord, Store } from "./store.ts"
 
@@ -79,6 +80,7 @@ export async function consultSession(
     cwd: repo,
     session_id: targetSessionId,
     status: "running",
+    job_id: mintJobId(req.question, runId),
   })
 
   const prompt = buildConsultPrompt(req.question)

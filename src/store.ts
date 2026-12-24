@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import type { JobType } from "./jobs.ts"
 import type { Level } from "./models.ts"
 
 export type TeamKind = "static" | "live"
@@ -14,6 +15,8 @@ export type TeamRecord = {
   effort?: EffortLevel; max_rounds?: number
   skills: string[]; roots: string[]; mode: RunMode; repo?: string
   session_id?: string; accepts_followup: boolean; spur_path?: string; command?: string[]; updated_at: number
+  /** Parked by its card: `pr_review` on a disabled card is bypassed honestly instead of run. */
+  disabled?: boolean
 }
 
 export type MessageRecord = {
@@ -25,7 +28,7 @@ export type MessageRecord = {
 
 export type RunRecord = {
   id: string; kind: string; team: string; agent: string; cwd: string; worktree?: string
-  session_id?: string; status: string; summary?: string; job_id: string; created_at: number; updated_at: number
+  session_id?: string; status: string; summary?: string; job_id: string; job_type: JobType; created_at: number; updated_at: number
 }
 
 export type KnowledgeRecord = {
@@ -54,7 +57,8 @@ const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS teams (
   name TEXT PRIMARY KEY, kind TEXT NOT NULL, description TEXT NOT NULL, agent TEXT NOT NULL, level TEXT,
   skills_json TEXT NOT NULL, roots_json TEXT NOT NULL, mode TEXT NOT NULL, repo TEXT, session_id TEXT,
-  accepts_followup INTEGER NOT NULL DEFAULT 0, spur_path TEXT, command_json TEXT, updated_at INTEGER NOT NULL
+  accepts_followup INTEGER NOT NULL DEFAULT 0, spur_path TEXT, command_json TEXT, updated_at INTEGER NOT NULL,
+  disabled INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY, parent_id TEXT, from_team TEXT, to_team TEXT NOT NULL, repo TEXT NOT NULL, branch TEXT,
@@ -65,7 +69,7 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, team TEXT NOT NULL, agent TEXT NOT NULL, cwd TEXT NOT NULL,
   worktree TEXT, session_id TEXT, status TEXT NOT NULL, summary TEXT, job_id TEXT NOT NULL DEFAULT 'history',
-  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  job_type TEXT NOT NULL DEFAULT 'history', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS knowledge (
   id TEXT PRIMARY KEY, session_id TEXT, repo TEXT NOT NULL, commit_sha TEXT, topic TEXT NOT NULL,
@@ -85,7 +89,7 @@ const rowToTeam = (r: Record<string, unknown>): TeamRecord => ({
   mode: (r.mode === "worktree" ? "worktree" : "readonly") as RunMode, repo: optStr(r.repo),
   session_id: optStr(r.session_id), accepts_followup: Number(r.accepts_followup) === 1,
   spur_path: optStr(r.spur_path), command: r.command_json ? parseJson<string[]>(r.command_json, []) : undefined,
-  updated_at: Number(r.updated_at),
+  disabled: Number(r.disabled) === 1, updated_at: Number(r.updated_at),
 })
 
 const rowToMessage = (r: Record<string, unknown>): MessageRecord => ({
@@ -100,7 +104,8 @@ const rowToMessage = (r: Record<string, unknown>): MessageRecord => ({
 const rowToRun = (r: Record<string, unknown>): RunRecord => ({
   id: String(r.id), kind: String(r.kind), team: String(r.team), agent: String(r.agent), cwd: String(r.cwd),
   worktree: optStr(r.worktree), session_id: optStr(r.session_id), status: String(r.status),
-  summary: optStr(r.summary), job_id: optStr(r.job_id) ?? "history", created_at: Number(r.created_at), updated_at: Number(r.updated_at),
+  summary: optStr(r.summary), job_id: optStr(r.job_id) ?? "history", job_type: (optStr(r.job_type) ?? "history") as JobType,
+  created_at: Number(r.created_at), updated_at: Number(r.updated_at),
 })
 
 const rowToKnowledge = (r: Record<string, unknown>): KnowledgeRecord => ({
@@ -123,32 +128,33 @@ export function openStore(dbPath = defaultDbPath()) {
   db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;")
   db.exec(SCHEMA_SQL)
   const teamCols = new Set((db.prepare("PRAGMA table_info(teams)").all() as Array<{ name: string }>).map((c) => c.name))
-  for (const [col, def] of [["level", "TEXT"], ["effort", "TEXT"], ["max_rounds", "INTEGER"]] as const) {
+  for (const [col, def] of [["level", "TEXT"], ["effort", "TEXT"], ["max_rounds", "INTEGER"], ["disabled", "INTEGER NOT NULL DEFAULT 0"]] as const) {
     if (!teamCols.has(col)) db.exec(`ALTER TABLE teams ADD COLUMN ${col} ${def}`)
   }
-  // Runs written before job_id existed group under "history"; every new run names its own job.
+  // Runs written before job_id/job_type existed group under "history"; every new run names its own job and type.
   const runCols = new Set((db.prepare("PRAGMA table_info(runs)").all() as Array<{ name: string }>).map((c) => c.name))
   if (!runCols.has("job_id")) db.exec("ALTER TABLE runs ADD COLUMN job_id TEXT NOT NULL DEFAULT 'history'")
+  if (!runCols.has("job_type")) db.exec("ALTER TABLE runs ADD COLUMN job_type TEXT NOT NULL DEFAULT 'history'")
 
   return {
     dbPath,
     upsertTeam(team: Omit<TeamRecord, "updated_at"> & { updated_at?: number }) {
       const ts = team.updated_at ?? Date.now()
       db.prepare(`
-        INSERT INTO teams (name, kind, description, agent, level, effort, max_rounds, skills_json, roots_json, mode, repo, session_id, accepts_followup, spur_path, command_json, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO teams (name, kind, description, agent, level, effort, max_rounds, skills_json, roots_json, mode, repo, session_id, accepts_followup, spur_path, command_json, disabled, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(name) DO UPDATE SET
           kind=excluded.kind, description=excluded.description, agent=excluded.agent, level=excluded.level,
           effort=excluded.effort, max_rounds=excluded.max_rounds,
           skills_json=excluded.skills_json, roots_json=excluded.roots_json, mode=excluded.mode, repo=excluded.repo,
           session_id=excluded.session_id, accepts_followup=excluded.accepts_followup, spur_path=excluded.spur_path,
-          command_json=excluded.command_json, updated_at=excluded.updated_at
+          command_json=excluded.command_json, disabled=excluded.disabled, updated_at=excluded.updated_at
       `).run(
         team.name, team.kind, team.description, team.agent, team.level ?? null,
         team.effort ?? null, team.max_rounds ?? null,
         JSON.stringify(team.skills), JSON.stringify(team.roots), team.mode,
         team.repo ?? null, team.session_id ?? null, team.accepts_followup ? 1 : 0,
-        team.spur_path ?? null, team.command ? JSON.stringify(team.command) : null, ts,
+        team.spur_path ?? null, team.command ? JSON.stringify(team.command) : null, team.disabled ? 1 : 0, ts,
       )
     },
     getTeam(name: string): TeamRecord | null {
@@ -189,12 +195,12 @@ export function openStore(dbPath = defaultDbPath()) {
     listMessages(limit = 30): MessageRecord[] {
       return (db.prepare("SELECT * FROM messages ORDER BY created_at DESC LIMIT ?").all(limit) as Record<string, unknown>[]).map(rowToMessage)
     },
-    createRun(run: Omit<RunRecord, "created_at" | "updated_at" | "job_id"> & { job_id?: string; created_at?: number; updated_at?: number }) {
+    createRun(run: Omit<RunRecord, "created_at" | "updated_at" | "job_id" | "job_type"> & { job_id?: string; job_type?: JobType; created_at?: number; updated_at?: number }) {
       const now = run.created_at ?? Date.now()
       db.prepare(`
-        INSERT INTO runs (id, kind, team, agent, cwd, worktree, session_id, status, summary, job_id, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(run.id, run.kind, run.team, run.agent, run.cwd, run.worktree ?? null, run.session_id ?? null, run.status, run.summary ?? null, run.job_id ?? run.id, now, run.updated_at ?? now)
+        INSERT INTO runs (id, kind, team, agent, cwd, worktree, session_id, status, summary, job_id, job_type, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(run.id, run.kind, run.team, run.agent, run.cwd, run.worktree ?? null, run.session_id ?? null, run.status, run.summary ?? null, run.job_id ?? run.id, run.job_type ?? "solo", now, run.updated_at ?? now)
     },
     updateRun(id: string, patch: Partial<Pick<RunRecord, "worktree" | "session_id" | "status" | "summary">>) {
       const { sets, params } = buildPatch(patch)
