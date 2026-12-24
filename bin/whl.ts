@@ -30,8 +30,8 @@ function takeMulti(args: string[], flag: string): string[] {
   return out
 }
 
-const VALUE_FLAGS = new Set("--repo --cwd --level --mode --file --base --agent --effort --max-rounds --slots --topic --body --reason".split(" "))
-const CMD_FLAGS: Record<string, string> = { mcp: "", teams: "", models: "", status: "", abort: "--reason", ask: "--repo --cwd --level --mode --file --show --keep --async", consult: "--skip-cache", spur: "--repo --level --effort --max-rounds --slots", review: "--repo --base --agent --level --effort --max-rounds", diff: "--stat --base", reap: "--all --force" }
+const VALUE_FLAGS = new Set("--repo --cwd --level --mode --file --base --agent --effort --max-rounds --slots --topic --body --reason --job".split(" "))
+const CMD_FLAGS: Record<string, string> = { mcp: "", teams: "", models: "", status: "", abort: "--reason", ask: "--repo --cwd --level --mode --file --show --keep --async --job", consult: "--skip-cache", spur: "--repo --level --effort --max-rounds --slots", review: "--repo --base --agent --level --effort --max-rounds", diff: "--stat --base", reap: "--all --force" }
 
 function unknownFlag(args: string[], allowed: string): string | undefined {
   const ok = new Set(allowed.split(" ").filter(Boolean))
@@ -78,13 +78,14 @@ async function main() {
     }
     if (cmd === "ask") {
       const [, to, goal, ...rest] = args
-      if (!to || !goal) return usageError("Usage: whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--level thinking|simple] [--mode readonly|worktree] [--file <p>...] [--show] [--keep] [--async]")
+      if (!to || !goal) return usageError("Usage: whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--level thinking|simple] [--mode readonly|worktree] [--file <p>...] [--job <id>] [--show] [--keep] [--async]")
       const cwdOpt = takeOpt(rest, "--cwd")
       const res = await dispatchTask(store, {
         to,
         goal,
         repo: resolve(takeOpt(rest, "--repo") ?? process.cwd()),
         cwd: cwdOpt ? resolve(cwdOpt) : undefined,
+        job_id: takeOpt(rest, "--job"),
         level: takeOpt(rest, "--level") as Level | undefined,
         mode: takeOpt(rest, "--mode") as "readonly" | "worktree" | undefined,
         files: takeMulti(rest, "--file"),

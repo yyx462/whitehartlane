@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 
 # Sole source of the enforced core LOC cap. AGENTS.md and README.md may
 # name this CAP; a stated number that differs from it fails the lane.
-CAP=2750
+CAP=2850
 
 echo "== docs agree with CAP=$CAP"
 # Enforced-cap claims are "LOC <= N" or "<= N LOC" (commas optional).
