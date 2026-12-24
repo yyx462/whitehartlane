@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
+import { summarizeRunHealth } from "../src/dispatcher.ts"
 import { acpRuntime, type AgentRuntime } from "../src/runtime.ts"
 import { parseSpurToml, runSpur, type SpurSpec } from "../src/spur.ts"
 import { openStore } from "../src/store.ts"
@@ -216,6 +217,127 @@ test("level resolves unit > stage > run > effort default, and a direct model id 
     assert.throws(() => parseSpurToml(`[spur]\nname = "x"\nlevel = "glm-5.3"\n[[stage]]\nid = "g"\ntopology = "gate"\nrun = "true"\n`), refusal)
     await assert.rejects(runSpur(store, { ...solo(), model: "a/b" } as never, { repo }), refusal)
     await assert.rejects(runSpur(store, solo(), { repo, fallback_models: ["a/b"] } as never), refusal)
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+// Behaves like acpRuntime at the event boundary — one `init` carrying its own pid per start, a session
+// update per prompt, a session id per worker — so the Blackboard sees what a real swarm writes.
+function boardRuntime(script: { replies?: Record<string, string[]>; fail?: string } = {}) {
+  const pids: Record<string, number> = {}
+  let n = 4000
+  const runtime: AgentRuntime = {
+    async start(o) {
+      pids[o.brief] = ++n
+      o.onEvent?.("init", { loadSession: true, pid: pids[o.brief] })
+      return {
+        sessionId: `ses-${o.brief}`,
+        sessionMode: "new",
+        async prompt(text) {
+          o.onEvent?.("session_update", { kind: "tool_call", title: `read ${text}` })
+          if (o.brief === script.fail) throw new Error("provider 502")
+          return { text: script.replies?.[o.brief]?.shift() ?? `done ${o.brief}`, stopReason: "end_turn" }
+        },
+        async stop() {},
+      }
+    },
+  }
+  return { runtime, pids }
+}
+
+const UNITS = { ...SOLO, slots: 2, stages: [{ id: "build", topology: "parallel" as const, units: [{ id: "api", brief: "api" }, { id: "ui", brief: "ui" }] }] }
+
+test("a parallel spur gives each worker its own runs row — own session, pid and mirrored events — settled done", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-spur-units-"))
+  const store = openStore(":memory:")
+  try {
+    const { runtime, pids } = boardRuntime()
+    const res = await runSpur(store, { ...UNITS, name: "units" }, { repo, team: "swarm" }, { runtimeFactory: () => runtime })
+    assert.equal(res.ok, true, res.reason)
+
+    const rows = store.listRuns()
+    const children = rows.filter((r) => r.kind === "spur-unit")
+    assert.equal(rows.length, 3, "one parent row plus one child row per worker")
+    assert.equal(rows.find((r) => r.id === res.runId)?.kind, "spur")
+    assert.deepEqual(children.map((c) => `${c.id} | ${c.team} | ${c.agent} | ${c.cwd} | ${c.session_id} | ${c.status}`).sort(), [
+      `${res.runId}-build-api | swarm:build:api | custom | ${repo} | ses-api | done`,
+      `${res.runId}-build-ui | swarm:build:ui | custom | ${repo} | ses-ui | done`,
+    ])
+    assert.ok(children.every((c) => c.summary), "a settled child carries a summary")
+
+    for (const c of children) {
+      const unit = c.id.slice(`${res.runId}-build-`.length)
+      const [init, model, update, ...rest] = store.listEvents(c.id)
+      assert.equal(rest.length, 0, "a child mirrors its own worker's events only — no sibling pid to overwrite it")
+      assert.equal(init.kind, "init")
+      assert.equal((init.payload as { pid: number }).pid, pids[unit])
+      assert.equal(model.kind, "model")
+      assert.equal((model.payload as { model: string; sessionId: string }).model, "big/one")
+      assert.equal((model.payload as { sessionId: string }).sessionId, `ses-${unit}`)
+      assert.equal(update.kind, "session_update")
+      assert.equal((update.payload as { kind: string }).kind, "tool_call")
+      assert.equal(summarizeRunHealth(store, c.id)?.pid, pids[unit], "team_abort reads this worker's own pid")
+    }
+
+    const tagged = store.listEvents(res.runId)
+      .filter((e) => ["init", "model", "session_update"].includes(e.kind))
+      .map((e) => `${e.kind}:${(e.payload as { unitId: string }).unitId}`)
+      .sort()
+    assert.deepEqual(tagged, ["init:api", "init:ui", "model:api", "model:ui", "session_update:api", "session_update:ui"], "the parent still carries every worker's events, tagged")
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test("a failing unit settles its own child runs row failed with the error; its passing sibling settles done", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-spur-units-fail-"))
+  const store = openStore(":memory:")
+  try {
+    const { runtime } = boardRuntime({ fail: "ui" })
+    const res = await runSpur(store, { ...UNITS, name: "units" }, { repo }, { runtimeFactory: () => runtime })
+    assert.equal(res.ok, false)
+    assert.equal(store.getRun(res.runId)?.status, "failed", "the parent row still fails with the stage")
+    assert.equal(store.listRuns().length, 3, "a failed unit leaves exactly its own child row")
+
+    const failed = store.getRun(`${res.runId}-build-ui`)
+    assert.equal(failed?.status, "failed")
+    assert.match(failed?.summary ?? "", /provider 502/)
+    assert.equal(store.getRun(`${res.runId}-build-api`)?.status, "done")
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test("exchange members settle with their stage: done on a normal exit, failed with the stage error otherwise", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-spur-units-ex-"))
+  const store = openStore(":memory:")
+  const exchange = (name: string, maxTurns: number): SpurSpec => ({
+    ...SOLO, name,
+    stages: [{ id: "ex", topology: "exchange", max_turns: maxTurns, members: [{ name: "a", brief: "MEMBER_A", initiates: true }, { name: "b", brief: "MEMBER_B" }] }],
+  })
+  const unitRows = (runId: string) => store.listRuns().filter((r) => r.kind === "spur-unit" && r.id.startsWith(`${runId}-`)).sort((a, b) => a.id.localeCompare(b.id))
+  try {
+    const agreed = boardRuntime({ replies: { MEMBER_A: ["TO:b: go", "STOP: agreed"], MEMBER_B: ["acknowledged"] } })
+    const ok = await runSpur(store, exchange("ex-ok", 8), { repo }, { runtimeFactory: () => agreed.runtime })
+    assert.equal(ok.ok, true, ok.reason)
+    assert.deepEqual(unitRows(ok.runId).map((r) => `${r.id} | ${r.team} | ${r.session_id} | ${r.status}`), [
+      `${ok.runId}-ex-a | ex-ok:ex:a | ses-MEMBER_A | done`,
+      `${ok.runId}-ex-b | ex-ok:ex:b | ses-MEMBER_B | done`,
+    ])
+
+    // nobody's prompt dies here: the stage itself runs out of turns, so every member settles failed with the stage's own words
+    const stalled = boardRuntime({ replies: { MEMBER_A: ["TO:b: go"], MEMBER_B: ["acknowledged"] } })
+    const failed = await runSpur(store, exchange("ex-stall", 1), { repo }, { runtimeFactory: () => stalled.runtime })
+    assert.equal(failed.ok, false)
+    assert.deepEqual(unitRows(failed.runId).map((r) => `${r.id} | ${r.team} | ${r.status}`), [
+      `${failed.runId}-ex-a | ex-stall:ex:a | failed`,
+      `${failed.runId}-ex-b | ex-stall:ex:b | failed`,
+    ])
+    for (const m of ["a", "b"]) assert.match(store.getRun(`${failed.runId}-ex-${m}`)?.summary ?? "", /reached max_turns \(1\) without STOP/)
   } finally {
     store.close()
     rmSync(repo, { recursive: true, force: true })

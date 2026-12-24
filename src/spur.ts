@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { parse as parseToml } from "smol-toml"
-import { agentLadders, asLevel, defaultLevel, ladderWorker, refuseDirectModels, type Level, type LadderWorker } from "./models.ts"
+import { agentLadders, asLevel, defaultLevel, ladderWorker, refuseDirectModels, type Level } from "./models.ts"
 import { createRuntime, type AgentRuntime, type StartSessionOpts } from "./runtime.ts"
 import type { EffortLevel, RunMode, Store } from "./store.ts"
 import { allocateWorktree, type WorktreeAllocation } from "./worktree.ts"
@@ -218,9 +218,11 @@ export async function runSpur(
   const allOutputs: Record<string, string> = {}
   const modelsUsed = new Set<string>()
 
-  const openWorker = (stageId: string, unitId: string, brief: string, pin?: Level, unitCwd = repo): LadderWorker => {
+  const openWorker = (stageId: string, unitId: string, brief: string, pin?: Level, unitCwd = repo) => {
     const level = asLevel(pin, `${stageId}.${unitId}: level`) ?? runLevel
-    return ladderWorker(runtime, {
+    const id = `${runId}-${stageId}${unitId === "solo" ? "" : `-${unitId}`}`
+    store.createRun({ id, kind: "spur-unit", team: `${opts.team ?? spec.name}:${stageId}${unitId === "solo" ? "" : `:${unitId}`}`, agent: spec.agent, cwd: unitCwd, worktree: unitCwd !== repo ? unitCwd : undefined, status: "running" })
+    const worker = ladderWorker(runtime, {
       agent: spec.agent, cwd: unitCwd, mode: spec.mode, allowedRoots: spec.roots,
       brief, command: spec.command, deadlineMs, jevRunner: deps.jevRunner,
       onEvent: (k, p) => {
@@ -228,14 +230,17 @@ export async function runSpur(
           const mp = p as { model: string; sessionId?: string }
           modelsUsed.add(mp.model)
           if (mp.sessionId && !store.getRun(runId)?.session_id) store.updateRun(runId, { session_id: mp.sessionId })
+          if (mp.sessionId) store.updateRun(id, { session_id: mp.sessionId })
         }
         store.appendEvent(runId, k, { stageId, unitId, ...(p as object) })
+        store.appendEvent(id, k, p)
       },
     }, ladders[level], level)
+    return { worker, settle: (err?: unknown) => store.updateRun(id, { status: err ? "failed" : "done", summary: (err ? (err as Error).message : `${stageId}.${unitId} done`).slice(0, 500) }) }
   }
 
   const runWorkerAndCheck = async (stageId: string, unitId: string, brief: string, check?: string, level?: Level, unitCwd = repo) => {
-    const worker = openWorker(stageId, unitId, brief, level, unitCwd)
+    const { worker, settle } = openWorker(stageId, unitId, brief, level, unitCwd)
     try {
       let res = await worker.prompt(brief)
       const outPath = join(runDir, `${stageId}-${unitId}.txt`)
@@ -251,8 +256,8 @@ export async function runSpur(
           if (!chk.ok) throw new Error(`check failed after revise: ${(chk.stderr || chk.stdout).trim()}`)
         }
       }
-      return { ok: true, text: res.text }
-    } finally {
+      settle(); return { ok: true, text: res.text }
+    } catch (err) { settle(err); throw err } finally {
       await worker.stop()
     }
   }
@@ -313,7 +318,8 @@ export async function runSpur(
         stageResults.push({ id: stage.id, topology: "parallel", ok, outputs, ...(Object.keys(unitWorktrees).length ? { worktrees: unitWorktrees } : {}), reason: ok ? undefined : errs.join("; ") })
         if (!ok) throw new Error(`parallel "${stage.id}" failed: ${errs.join("; ")}`)
       } else if (stage.topology === "exchange") {
-        const sessions = new Map<string, LadderWorker>()
+        const sessions = new Map<string, ReturnType<typeof openWorker>>()
+        let failure: unknown
         const preamble = withPrefix(prefix, stage.preamble)
         try {
           for (const m of stage.members) {
@@ -335,7 +341,7 @@ export async function runSpur(
               ? incoming
               : `${preamble ? `${preamble}\n\n` : ""}${speaker.brief}\n\n-----\n${incoming}`
             started.add(speaker.name)
-            const reply = (await sess.prompt(promptText)).text
+            const reply = (await sess.worker.prompt(promptText)).text
             transcript.push(`[${speaker.name}] ${reply}`)
             allOutputs[`${stage.id}.${speaker.name}`] = reply
             let directive = parseExchangeDirective(reply, stage.members.map((m) => m.name), Boolean(speaker.initiates))
@@ -346,7 +352,7 @@ export async function runSpur(
               let chk = stage.check ? await grade() : { ok: true, stdout: "", stderr: "" }
               if (!chk.ok) {
                 store.appendEvent(runId, "check_revise", { stageId: stage.id, unitId: speaker.name, stderr: chk.stderr || chk.stdout })
-                const revised = (await sess.prompt(`Stage check failed. Fix and resend.\n\n${(chk.stderr || chk.stdout).slice(0, 1500)}`)).text
+                const revised = (await sess.worker.prompt(`Stage check failed. Fix and resend.\n\n${(chk.stderr || chk.stdout).slice(0, 1500)}`)).text
                 transcript.push(`[${speaker.name} revised] ${revised}`)
                 flush()
                 chk = await grade()
@@ -370,8 +376,8 @@ export async function runSpur(
             }
           }
           stageResults.push({ id: stage.id, topology: "exchange", ok: true, outputs: { transcript: summary } })
-        } finally {
-          await Promise.all([...sessions.values()].map((s) => s.stop().catch(() => {})))
+        } catch (err) { failure = err; throw err } finally {
+          await Promise.all([...sessions.values()].map(async (s) => { await s.worker.stop().catch(() => {}); s.settle(failure) }))
         }
       }
       if (hasDag) {

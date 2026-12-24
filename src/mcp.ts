@@ -118,7 +118,8 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
         return { msg_id: id, message, run, health }
       })
       let items = inspect()
-      while (Date.now() < deadline && items.every((x) => x.message?.status === "running" && !x.health?.stall_warning)) {
+      const active = new Set(items.filter((x) => x.message?.status === "running").map((x) => x.msg_id))
+      while (Date.now() < deadline && active.size > 0 && items.filter((x) => active.has(x.msg_id)).every((x) => x.message?.status === "running" && !x.health?.stall_warning)) {
         await new Promise((r) => setTimeout(r, 1000))
         items = inspect()
       }
