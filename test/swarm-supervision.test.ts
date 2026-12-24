@@ -84,6 +84,69 @@ test("swarm supervision: batch team_poll with wait_s, live pid/session_id, and t
   }
 })
 
+test("batch team_poll ignores already-terminal msg_ids and waits for remaining running workers", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-poll-active-"))
+  const store = openStore(":memory:")
+  store.upsertTeam({
+    name: "fake-worker",
+    kind: "static",
+    description: "Fake ACP worker",
+    agent: "custom",
+    command: ["node", fakeAgentPath],
+    skills: [],
+    roots: [],
+    mode: "readonly",
+    accepts_followup: false,
+  })
+  const server = createWhlMcpServer(store, { runtimeFactory: () => acpRuntime })
+  const [clientTx, serverTx] = InMemoryTransport.createLinkedPair()
+  const client = new Client({ name: "test-client", version: "1.0.0" })
+
+  try {
+    await Promise.all([server.connect(serverTx), client.connect(clientTx)])
+
+    const w1 = parseToolJson(await client.callTool({
+      name: "team_ask",
+      arguments: { to: "fake-worker", goal: "[TEST_STREAM:250:50] fast", repo, wait: false },
+    }))
+    const w2 = parseToolJson(await client.callTool({
+      name: "team_ask",
+      arguments: { to: "fake-worker", goal: "[TEST_STREAM:1600:50] slow", repo, wait: false },
+    }))
+
+    const p1 = parseToolJson(await client.callTool({
+      name: "team_poll",
+      arguments: { msg_ids: [w1.msgId, w2.msgId], wait_s: 5 },
+    }))
+    assert.equal(p1.all_done, false)
+    assert.equal(p1.items.find((x: { msg_id: string }) => x.msg_id === w1.msgId).message.status, "done")
+    assert.equal(p1.items.find((x: { msg_id: string }) => x.msg_id === w2.msgId).message.status, "running")
+
+    const tStart = Date.now()
+    const p2 = parseToolJson(await client.callTool({
+      name: "team_poll",
+      arguments: { msg_ids: [w1.msgId, w2.msgId], wait_s: 5 },
+    }))
+    const waitedMs = Date.now() - tStart
+    assert.ok(waitedMs >= 400, `expected team_poll to wait for running worker w2, but returned in ${waitedMs}ms`)
+    assert.equal(p2.all_done, true)
+    assert.equal(p2.items.find((x: { msg_id: string }) => x.msg_id === w2.msgId).message.status, "done")
+
+    const tDone = Date.now()
+    const p3 = parseToolJson(await client.callTool({
+      name: "team_poll",
+      arguments: { msg_ids: [w1.msgId, w2.msgId], wait_s: 5 },
+    }))
+    assert.ok(Date.now() - tDone < 400, "already-all-done poll should return immediately")
+    assert.equal(p3.all_done, true)
+  } finally {
+    await client.close().catch(() => {})
+    await server.close().catch(() => {})
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
 test("spur parallel stage in worktree mode isolates each unit in its own worktree", async () => {
   const repo = mkdtempSync(join(tmpdir(), "whl-spur-wt-"))
   const store = openStore(":memory:")
