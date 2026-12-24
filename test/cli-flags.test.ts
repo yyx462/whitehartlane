@@ -81,3 +81,26 @@ test("whl commands refuse unknown flags with a usage error and record no run", (
     rmSync(repo, { recursive: true, force: true })
   }
 })
+
+test("whl ask --job <id> is a known valued flag and lands as the run's job_id on the Blackboard", () => {
+  const home = mkdtempSync(join(tmpdir(), "whl-cli-job-"))
+  const repo = mkdtempSync(join(tmpdir(), "whl-cli-job-repo-"))
+  const env = { ...process.env, WHL_DB: join(home, "whl.db"), WHL_TEAMS_DIR: home, WHL_HOME: home, WHL_MODELS: models }
+  try {
+    const fakeAgent = join(root, "test", "fake-acp-agent.mjs")
+    writeFileSync(join(home, "worker.toml"), `name = "worker"\ndescription = "CLI flag probe"\nagent = "custom"\ncommand = ["node", ${JSON.stringify(fakeAgent)}]\n`)
+    const r = run(["ask", "worker", "ship it", "--repo", repo, "--job", "job-cli-1"], env, repo)
+    assert.equal(r.status, 0, `whl ask --job exited ${r.status}: ${r.stderr || r.stdout}`)
+    const runId = (JSON.parse(r.stdout) as { runId: string }).runId
+    assert.notEqual(runId, "job-cli-1")
+    const store = openStore(join(home, "whl.db"))
+    try {
+      assert.equal(store.getRun(runId)?.job_id, "job-cli-1")
+    } finally {
+      store.close()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(repo, { recursive: true, force: true })
+  }
+})

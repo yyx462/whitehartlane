@@ -261,6 +261,7 @@ test("a parallel spur gives each worker its own runs row — own session, pid an
     const children = rows.filter((r) => r.kind === "spur-unit")
     assert.equal(rows.length, 3, "one parent row plus one child row per worker")
     assert.equal(rows.find((r) => r.id === res.runId)?.kind, "spur")
+    assert.ok(rows.every((r) => r.job_id === res.runId), "the parent and every spur-unit child share one job_id, so acp-board groups them")
     assert.deepEqual(children.map((c) => `${c.id} | ${c.team} | ${c.agent} | ${c.cwd} | ${c.session_id} | ${c.status}`).sort(), [
       `${res.runId}-build-api | swarm:build:api | custom | ${repo} | ses-api | done`,
       `${res.runId}-build-ui | swarm:build:ui | custom | ${repo} | ses-ui | done`,

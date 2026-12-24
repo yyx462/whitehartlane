@@ -28,6 +28,7 @@ export type DispatchRequest = {
   show?: boolean
   keep?: boolean
   resume_session_id?: string
+  job_id?: string
 }
 
 export type DispatchResult = {
@@ -139,6 +140,7 @@ export async function dispatchTask(store: Store, req: DispatchRequest, deps: Dis
     cwd,
     worktree,
     status: "running",
+    job_id: req.job_id ?? runId,
   })
 
   const brief = buildWorkerPrompt({ ...req, mode }, team)

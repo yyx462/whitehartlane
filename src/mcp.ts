@@ -86,6 +86,7 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
         constraints: z.array(z.string()).optional().describe("Hard constraints / out-of-scope boundaries"),
         expected_output: z.string().optional().describe("Exact artifact/summary format expected back"),
         wait: z.boolean().optional().describe("Set false for parallel swarm fan-out (returns msgId immediately; supervise with team_poll)"),
+        job_id: z.string().optional().describe("Group this run with related runs under one job on the Blackboard (default: its own runId)"),
         hop_count: z.number().int().min(1).optional(),
         show: z.boolean().optional().describe("Orca PTY mode in Herdr (human takeover only; leave false for programmatic swarms)"),
         keep: z.boolean().optional().describe("Keep Orca PTY tab open after completion"),

@@ -25,7 +25,7 @@ export type MessageRecord = {
 
 export type RunRecord = {
   id: string; kind: string; team: string; agent: string; cwd: string; worktree?: string
-  session_id?: string; status: string; summary?: string; created_at: number; updated_at: number
+  session_id?: string; status: string; summary?: string; job_id: string; created_at: number; updated_at: number
 }
 
 export type KnowledgeRecord = {
@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, team TEXT NOT NULL, agent TEXT NOT NULL, cwd TEXT NOT NULL,
-  worktree TEXT, session_id TEXT, status TEXT NOT NULL, summary TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  worktree TEXT, session_id TEXT, status TEXT NOT NULL, summary TEXT, job_id TEXT NOT NULL DEFAULT 'history',
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS knowledge (
   id TEXT PRIMARY KEY, session_id TEXT, repo TEXT NOT NULL, commit_sha TEXT, topic TEXT NOT NULL,
@@ -99,7 +100,7 @@ const rowToMessage = (r: Record<string, unknown>): MessageRecord => ({
 const rowToRun = (r: Record<string, unknown>): RunRecord => ({
   id: String(r.id), kind: String(r.kind), team: String(r.team), agent: String(r.agent), cwd: String(r.cwd),
   worktree: optStr(r.worktree), session_id: optStr(r.session_id), status: String(r.status),
-  summary: optStr(r.summary), created_at: Number(r.created_at), updated_at: Number(r.updated_at),
+  summary: optStr(r.summary), job_id: optStr(r.job_id) ?? "history", created_at: Number(r.created_at), updated_at: Number(r.updated_at),
 })
 
 const rowToKnowledge = (r: Record<string, unknown>): KnowledgeRecord => ({
@@ -125,6 +126,9 @@ export function openStore(dbPath = defaultDbPath()) {
   for (const [col, def] of [["level", "TEXT"], ["effort", "TEXT"], ["max_rounds", "INTEGER"]] as const) {
     if (!teamCols.has(col)) db.exec(`ALTER TABLE teams ADD COLUMN ${col} ${def}`)
   }
+  // Runs written before job_id existed group under "history"; every new run names its own job.
+  const runCols = new Set((db.prepare("PRAGMA table_info(runs)").all() as Array<{ name: string }>).map((c) => c.name))
+  if (!runCols.has("job_id")) db.exec("ALTER TABLE runs ADD COLUMN job_id TEXT NOT NULL DEFAULT 'history'")
 
   return {
     dbPath,
@@ -185,12 +189,12 @@ export function openStore(dbPath = defaultDbPath()) {
     listMessages(limit = 30): MessageRecord[] {
       return (db.prepare("SELECT * FROM messages ORDER BY created_at DESC LIMIT ?").all(limit) as Record<string, unknown>[]).map(rowToMessage)
     },
-    createRun(run: Omit<RunRecord, "created_at" | "updated_at"> & { created_at?: number; updated_at?: number }) {
+    createRun(run: Omit<RunRecord, "created_at" | "updated_at" | "job_id"> & { job_id?: string; created_at?: number; updated_at?: number }) {
       const now = run.created_at ?? Date.now()
       db.prepare(`
-        INSERT INTO runs (id, kind, team, agent, cwd, worktree, session_id, status, summary, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(run.id, run.kind, run.team, run.agent, run.cwd, run.worktree ?? null, run.session_id ?? null, run.status, run.summary ?? null, now, run.updated_at ?? now)
+        INSERT INTO runs (id, kind, team, agent, cwd, worktree, session_id, status, summary, job_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(run.id, run.kind, run.team, run.agent, run.cwd, run.worktree ?? null, run.session_id ?? null, run.status, run.summary ?? null, run.job_id ?? run.id, now, run.updated_at ?? now)
     },
     updateRun(id: string, patch: Partial<Pick<RunRecord, "worktree" | "session_id" | "status" | "summary">>) {
       const { sets, params } = buildPatch(patch)

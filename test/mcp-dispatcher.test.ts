@@ -19,7 +19,7 @@ function parseToolJson(res: unknown) {
   return JSON.parse(text ?? "{}")
 }
 
-test("MCP server + dispatcher handles team_expose, team_list, team_ask sync/async, hop cap, and knowledge", async () => {
+test("MCP server + dispatcher handles team_expose, team_list, team_ask sync/async with job_id grouping, hop cap, and knowledge", async () => {
   const repo = mkdtempSync(join(tmpdir(), "whl-mcp-"))
   const store = openStore(":memory:")
   store.upsertTeam({
@@ -67,14 +67,15 @@ test("MCP server + dispatcher handles team_expose, team_list, team_ask sync/asyn
     assert.equal(asked.ok, true)
     assert.equal(asked.status, "done")
     assert.match(asked.resultText, /@yyx-ship/)
+    assert.equal(store.getRun(asked.runId)?.job_id, asked.runId, "a team_ask without job_id is its own job")
 
     const asyncAsk = parseToolJson(await client.callTool({
       name: "team_ask",
-      arguments: { to: "fake-review", goal: "Async check", repo, mode: "worktree", wait: false },
+      arguments: { to: "fake-review", goal: "Async check", repo, mode: "worktree", wait: false, job_id: "job-swarm-1" },
     }))
     assert.equal(asyncAsk.status, "running")
 
-    let polled: { message: { status: string; result_branch?: string } } | null = null
+    let polled: { message: { status: string; result_branch?: string }; run: { job_id: string } | null } | null = null
     for (let i = 0; i < 40; i++) {
       polled = parseToolJson(await client.callTool({ name: "team_poll", arguments: { msg_id: asyncAsk.msgId } }))
       if (polled?.message.status === "done") break
@@ -82,6 +83,7 @@ test("MCP server + dispatcher handles team_expose, team_list, team_ask sync/asyn
     }
     assert.equal(polled?.message.status, "done")
     assert.ok(polled?.message.result_branch?.startsWith("whl-r-"))
+    assert.equal(polled?.run?.job_id, "job-swarm-1", "an explicit job_id is recorded on the run and comes back through team_poll")
 
     const capped = parseToolJson(await client.callTool({
       name: "team_ask",

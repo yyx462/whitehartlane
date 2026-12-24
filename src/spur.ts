@@ -211,7 +211,7 @@ export async function runSpur(
   const ownedRunDir = !opts.runDir
   const runDir = opts.runDir ?? join(tmpdir(), `whl-spur-${runId}`)
   mkdirSync(runDir, { recursive: true })
-  store.createRun({ id: runId, kind: opts.runKind ?? "spur", team: opts.team ?? spec.name, agent: spec.agent, cwd: repo, status: "running" })
+  store.createRun({ id: runId, kind: opts.runKind ?? "spur", team: opts.team ?? spec.name, agent: spec.agent, cwd: repo, status: "running", job_id: runId })
 
   const runtime = (deps.runtimeFactory ?? createRuntime)({ agent: spec.agent, show: false })
   const stageResults: StageResult[] = []
@@ -221,7 +221,7 @@ export async function runSpur(
   const openWorker = (stageId: string, unitId: string, brief: string, pin?: Level, unitCwd = repo) => {
     const level = asLevel(pin, `${stageId}.${unitId}: level`) ?? runLevel
     const id = `${runId}-${stageId}${unitId === "solo" ? "" : `-${unitId}`}`
-    store.createRun({ id, kind: "spur-unit", team: `${opts.team ?? spec.name}:${stageId}${unitId === "solo" ? "" : `:${unitId}`}`, agent: spec.agent, cwd: unitCwd, worktree: unitCwd !== repo ? unitCwd : undefined, status: "running" })
+    store.createRun({ id, kind: "spur-unit", team: `${opts.team ?? spec.name}:${stageId}${unitId === "solo" ? "" : `:${unitId}`}`, agent: spec.agent, cwd: unitCwd, worktree: unitCwd !== repo ? unitCwd : undefined, status: "running", job_id: runId })
     const worker = ladderWorker(runtime, {
       agent: spec.agent, cwd: unitCwd, mode: spec.mode, allowedRoots: spec.roots,
       brief, command: spec.command, deadlineMs, jevRunner: deps.jevRunner,
