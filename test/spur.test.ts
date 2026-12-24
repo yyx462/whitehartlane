@@ -362,3 +362,193 @@ test("exchange delivers fenced material, honours a mid-line STOP only on a green
     rmSync(repo, { recursive: true, force: true })
   }
 })
+
+test("spur DAG validates depends_on strictly in TOML and inline spec before starting any worker", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-dag-val-"))
+  const store = openStore(":memory:")
+  let starts = 0
+  const countingRt: AgentRuntime = {
+    async start() { starts++; return { sessionId: "s", sessionMode: "new", async prompt() { return { text: "ok", stopReason: "end_turn" } }, async stop() {} } },
+  }
+  const baseSpec = (stages: SpurSpec["stages"]): SpurSpec => ({
+    name: "bad-dag", agent: "opencode", effort: "medium", max_rounds: 1, slots: 3, deadline_s: 10, mode: "readonly", roots: [], stages,
+  })
+  try {
+    assert.throws(() => parseSpurToml(`[spur]\nname = "dup"\n[[stage]]\nid = "a"\ntopology = "gate"\nrun = "true"\n[[stage]]\nid = "a"\ntopology = "gate"\nrun = "true"\n`), /duplicate stage id "a"/)
+    assert.throws(() => parseSpurToml(`[spur]\nname = "unk"\n[[stage]]\nid = "b"\ndepends_on = ["missing"]\ntopology = "gate"\nrun = "true"\n`), /unknown stage "missing"/)
+    assert.throws(() => parseSpurToml(`[spur]\nname = "cyc"\n[[stage]]\nid = "a"\ndepends_on = ["b"]\ntopology = "gate"\nrun = "true"\n[[stage]]\nid = "b"\ndepends_on = ["a"]\ntopology = "gate"\nrun = "true"\n`), /dependency cycle/)
+    assert.throws(() => parseSpurToml(`[spur]\nname = "badtype"\n[[stage]]\nid = "a"\ndepends_on = [""]\ntopology = "gate"\nrun = "true"\n`), /array of non-empty strings/)
+
+    await assert.rejects(() => runSpur(store, baseSpec([{ id: "self", depends_on: ["self"], topology: "solo", brief: "x" }]), { repo }, { runtimeFactory: () => countingRt }), /dependency cycle/)
+    await assert.rejects(() => runSpur(store, baseSpec([
+      { id: "a", depends_on: ["c"], topology: "solo", brief: "a" },
+      { id: "b", depends_on: ["a"], topology: "solo", brief: "b" },
+      { id: "c", depends_on: ["b"], topology: "solo", brief: "c" },
+    ]), { repo }, { runtimeFactory: () => countingRt }), /dependency cycle/)
+    assert.equal(starts, 0, "invalid DAG must fail before starting any worker")
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test("spur DAG schedules Gantt dependencies immediately, forwards upstream outputs to briefs/Blackboard, and keeps legacy spurs quiet", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-dag-gantt-"))
+  const store = openStore(":memory:")
+  const times: Record<string, { start: number; end: number }> = {}
+  const seenBriefs: Record<string, string> = {}
+  const delays: Record<string, number> = { "0a": 120, "0b": 120, "0c": 550, "3": 900, "1": 80, "2": 80 }
+  const longPayload = `LABELED_SET_SHA=abc123 ${"X".repeat(2200)} TAIL_MARKER`
+  const timedRt: AgentRuntime = {
+    async start(opts) {
+      const id = Object.keys(delays).find((k) => opts.brief.includes(`TASK:${k}`)) ?? "unknown"
+      return {
+        sessionId: `s-${id}`,
+        sessionMode: "new",
+        async prompt(text: string) {
+          seenBriefs[id] = text
+          const start = Date.now()
+          await new Promise((r) => setTimeout(r, delays[id] ?? 20))
+          const end = Date.now()
+          times[id] = { start, end }
+          return { text: id === "0a" ? longPayload : `DONE:${id}`, stopReason: "end_turn" }
+        },
+        async stop() {},
+      }
+    },
+  }
+  try {
+    const toml = `
+[spur]
+name = "gantt-prep"
+agent = "opencode"
+slots = 3
+deadline_s = 30
+
+[[stage]]
+id = "0a"
+topology = "solo"
+brief = "TASK:0a build labeled set"
+
+[[stage]]
+id = "0c"
+topology = "solo"
+brief = "TASK:0c scoring script"
+
+[[stage]]
+id = "3"
+topology = "solo"
+brief = "TASK:3 input mix"
+
+[[stage]]
+id = "0b"
+depends_on = ["0a"]
+topology = "solo"
+brief = "TASK:0b split slices"
+
+[[stage]]
+id = "lock"
+depends_on = ["0a", "0b", "0c"]
+topology = "gate"
+run = "printf 'LOCKED:%s' \\"$WHL_UPSTREAM_IDS\\""
+
+[[stage]]
+id = "1"
+depends_on = ["lock"]
+topology = "solo"
+brief = "TASK:1 baseline"
+
+[[stage]]
+id = "2"
+depends_on = ["lock"]
+topology = "solo"
+brief = "TASK:2 recall@10"
+`
+    const parsed = parseSpurToml(toml, "gantt.toml")
+    const res = await runSpur(store, parsed, { repo }, { runtimeFactory: () => timedRt })
+    assert.equal(res.ok, true, res.reason)
+    assert.equal(res.outputs.lock, "LOCKED:0a,0b,0c")
+
+    // 0b starts right after 0a while 0c and 3 are still running
+    assert.ok(times["0b"].start >= times["0a"].end, "0b must hold until 0a finishes")
+    assert.ok(times["0b"].start < times["0c"].end, `expected 0b to start before 0c ended (${times["0b"].start} < ${times["0c"].end})`)
+
+    // lock ran after 0a, 0b, 0c finished; 1 and 2 ran after lock and started before slow 3 finished
+    const lockMaxDep = Math.max(times["0a"].end, times["0b"].end, times["0c"].end)
+    assert.ok(times["1"].start >= lockMaxDep, "stage 1 must wait for lock (0a, 0b, 0c)")
+    assert.ok(times["2"].start >= lockMaxDep, "stage 2 must wait for lock (0a, 0b, 0c)")
+    assert.ok(times["1"].start < times["3"].end, "stage 1 should not be blocked by unrelated task 3")
+
+    // Upstream brief injection (bounded to 2000 chars + Blackboard hint) + full text in Blackboard
+    assert.match(seenBriefs["0b"], /## Upstream Results \(Blackboard\)/)
+    assert.match(seenBriefs["0b"], /### 0a \(topic: spur:gantt-prep:0a\)/)
+    assert.match(seenBriefs["0b"], /LABELED_SET_SHA=abc123/)
+    assert.match(seenBriefs["0b"], /knowledge_search\("spur:gantt-prep:0a"\)/)
+    assert.doesNotMatch(seenBriefs["0b"], /TAIL_MARKER/, "brief excerpt should cap at 2000 chars")
+    const hits = store.searchKnowledge("TAIL_MARKER", { repo: resolve(repo) })
+    assert.equal(hits.length, 1, "Blackboard stores full upstream output beyond 2000-char brief cap")
+    assert.equal(hits[0].topic, "spur:gantt-prep:0a")
+
+    // Legacy sequential spur does NOT publish stage notes to Blackboard (protects pr_review INV-11)
+    const legacyStore = openStore(":memory:")
+    try {
+      const legacy = await runSpur(legacyStore, {
+        name: "legacy-seq", agent: "opencode", effort: "medium", max_rounds: 1, slots: 2, deadline_s: 10, mode: "readonly", roots: [],
+        stages: [{ id: "g", topology: "gate", run: "echo seq-only" }],
+      }, { repo })
+      assert.equal(legacy.ok, true)
+      assert.equal(legacyStore.searchKnowledge("seq-only", { repo: resolve(repo) }).length, 0)
+    } finally {
+      legacyStore.close()
+    }
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test("spur DAG stops scheduling new stages on failure and drains in-flight workers cleanly (INV-1)", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-dag-fail-"))
+  const store = openStore(":memory:")
+  const started: string[] = []
+  let slowEndedAt = 0
+  const rt: AgentRuntime = {
+    async start(opts) {
+      const id = opts.brief.split(":")[1]
+      return {
+        sessionId: `s-${id}`,
+        sessionMode: "new",
+        async prompt() {
+          started.push(id)
+          if (id === "0a") {
+            await new Promise((r) => setTimeout(r, 80))
+            throw new Error("0a boom")
+          }
+          await new Promise((r) => setTimeout(r, 350))
+          slowEndedAt = Date.now()
+          return { text: `ok-${id}`, stopReason: "end_turn" }
+        },
+        async stop() {},
+      }
+    },
+  }
+  try {
+    const res = await runSpur(store, {
+      name: "dag-fail", agent: "opencode", effort: "medium", max_rounds: 1, slots: 3, deadline_s: 10, mode: "readonly", roots: [],
+      stages: [
+        { id: "0a", topology: "solo", brief: "TASK:0a" },
+        { id: "0c", topology: "solo", brief: "TASK:0c" },
+        { id: "0b", depends_on: ["0a"], topology: "solo", brief: "TASK:0b" },
+        { id: "lock", depends_on: ["0a", "0b", "0c"], topology: "gate", run: "echo should-not-run" },
+      ],
+    }, { repo }, { runtimeFactory: () => rt })
+    const returnedAt = Date.now()
+    assert.equal(res.ok, false)
+    assert.match(res.reason ?? "", /0a boom/)
+    assert.deepEqual([...new Set(started)].sort(), ["0a", "0c"], "dependent stages 0b/lock must never start after 0a fails")
+    assert.ok(slowEndedAt > 0 && slowEndedAt <= returnedAt, "INV-1: in-flight stage 0c must finish before runSpur returns")
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
