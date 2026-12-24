@@ -11,51 +11,26 @@ import { allocateWorktree, type WorktreeAllocation } from "./worktree.ts"
 
 export type SpurUnit = { id: string; brief: string; level?: Level; min_effort?: EffortLevel }
 export type SpurMember = { name: string; brief: string; initiates?: boolean; level?: Level }
+type StageBase = { id: string; depends_on?: string[]; check?: string }
 export type SpurStage =
-  | { id: string; topology: "gate"; run: string; check?: string }
-  | { id: string; topology: "solo"; brief: string; check?: string; level?: Level }
-  | { id: string; topology: "parallel"; preamble?: string; units: SpurUnit[]; check?: string; level?: Level }
-  | { id: string; topology: "exchange"; preamble?: string; max_turns?: number; members: SpurMember[]; check?: string; level?: Level }
+  | (StageBase & { topology: "gate"; run: string })
+  | (StageBase & { topology: "solo"; brief: string; level?: Level })
+  | (StageBase & { topology: "parallel"; preamble?: string; units: SpurUnit[]; level?: Level })
+  | (StageBase & { topology: "exchange"; preamble?: string; max_turns?: number; members: SpurMember[]; level?: Level })
 
 export type SpurSpec = {
-  name: string
-  agent: string
-  level?: Level
-  effort: EffortLevel
-  max_rounds: number
-  slots: number
-  deadline_s: number
-  mode: RunMode
-  roots: string[]
-  command?: string[]
-  stages: SpurStage[]
+  name: string; agent: string; level?: Level; effort: EffortLevel; max_rounds: number
+  slots: number; deadline_s: number; mode: RunMode; roots: string[]; command?: string[]; stages: SpurStage[]
 }
-
 export type SpurRunOpts = {
-  repo: string
-  level?: Level
-  effort?: EffortLevel
-  max_rounds?: number
-  slots?: number
-  deadline_s?: number
-  env?: Record<string, string>
-  runDir?: string
-  runKind?: string
-  team?: string
+  repo: string; level?: Level; effort?: EffortLevel; max_rounds?: number; slots?: number
+  deadline_s?: number; env?: Record<string, string>; runDir?: string; runKind?: string; team?: string
 }
-
 export type StageResult = { id: string; topology: string; ok: boolean; outputs: Record<string, string>; worktrees?: Record<string, { worktree: string; branch?: string }>; reason?: string }
 export type SpurResult = {
-  ok: boolean
-  runId: string
-  status: "done" | "failed"
-  effort: EffortLevel
-  modelsUsed: string[]
-  stages: StageResult[]
-  outputs: Record<string, string>
-  reason?: string
+  ok: boolean; runId: string; status: "done" | "failed"; effort: EffortLevel
+  modelsUsed: string[]; stages: StageResult[]; outputs: Record<string, string>; reason?: string
 }
-
 export type SpurDeps = {
   runtimeFactory?: (opts: Pick<StartSessionOpts, "agent" | "show">) => AgentRuntime
   worktreeFactory?: (repo: string, runId: string) => WorktreeAllocation
@@ -64,7 +39,39 @@ export type SpurDeps = {
 
 const EFFORT_RANK: Record<EffortLevel, number> = { low: 1, medium: 2, high: 3 }
 const ALLOWED_TOP = new Set(["name", "agent", "level", "effort", "max_rounds", "slots", "deadline_s", "mode", "roots", "command"])
-const ALLOWED_STAGE = new Set(["id", "topology", "run", "brief", "preamble", "units", "members", "max_turns", "check", "level"])
+const ALLOWED_STAGE = new Set(["id", "topology", "run", "brief", "preamble", "units", "members", "max_turns", "check", "level", "depends_on"])
+
+function parseDependsOn(raw: unknown, ctx: string): string[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw) || raw.some((d) => typeof d !== "string" || !d.trim())) throw new Error(`${ctx}: depends_on must be an array of non-empty strings`)
+  return raw.map((d) => d.trim())
+}
+
+function validateStages(stages: SpurStage[], ctx = "spec"): boolean {
+  const byId = new Map<string, string[]>()
+  let hasDag = false
+  for (const s of stages) {
+    if (byId.has(s.id)) throw new Error(`${ctx}: duplicate stage id "${s.id}"`)
+    const deps = parseDependsOn(s.depends_on, `${ctx} stage ${s.id}`)
+    if (deps !== undefined) hasDag = true
+    byId.set(s.id, deps ?? [])
+  }
+  if (!hasDag) return false
+  const state = new Map<string, number>()
+  const visit = (id: string) => {
+    const st = state.get(id)
+    if (st === 1) throw new Error(`${ctx}: dependency cycle involving "${id}"`)
+    if (st === 2) return
+    state.set(id, 1)
+    for (const dep of byId.get(id)!) {
+      if (!byId.has(dep)) throw new Error(`${ctx} stage "${id}": depends on unknown stage "${dep}"`)
+      visit(dep)
+    }
+    state.set(id, 2)
+  }
+  for (const s of stages) visit(s.id)
+  return true
+}
 
 function assertKeys(obj: Record<string, unknown>, allowed: Set<string>, ctx: string) {
   for (const k of Object.keys(obj)) {
@@ -89,39 +96,36 @@ export function parseSpurToml(tomlText: string, source = "spur.toml"): SpurSpec 
     const st = s as Record<string, unknown>
     assertKeys(st, ALLOWED_STAGE, `${source} [[stage]][${idx}]`)
     if (typeof st.id !== "string" || !st.id) throw new Error(`${source} [[stage]][${idx}]: id is required`)
+    const depends_on = parseDependsOn(st.depends_on, `${source} stage ${st.id}`)
+    const base = { id: st.id, ...(depends_on ? { depends_on } : {}), check: st.check as string | undefined }
     if (st.topology === "gate") {
       if (typeof st.run !== "string" || !st.run) throw new Error(`${source} stage ${st.id}: gate requires "run"`)
-      return { id: st.id, topology: "gate", run: st.run, check: st.check as string | undefined }
+      return { ...base, topology: "gate", run: st.run }
     }
     if (st.topology === "solo") {
       if (typeof st.brief !== "string" || !st.brief) throw new Error(`${source} stage ${st.id}: solo requires "brief"`)
-      return { id: st.id, topology: "solo", brief: st.brief, check: st.check as string | undefined }
+      return { ...base, topology: "solo", brief: st.brief, level: asLevel(st.level, `${source} stage ${st.id}.level`) }
     }
     if (st.topology === "parallel") {
       if (!Array.isArray(st.units) || st.units.length === 0) throw new Error(`${source} stage ${st.id}: parallel requires non-empty "units"`)
-      return { id: st.id, topology: "parallel", preamble: st.preamble as string | undefined, units: st.units as SpurUnit[], check: st.check as string | undefined }
+      return { ...base, topology: "parallel", preamble: st.preamble as string | undefined, units: st.units as SpurUnit[], level: asLevel(st.level, `${source} stage ${st.id}.level`) }
     }
     if (st.topology === "exchange") {
       const members = st.members as SpurMember[] | undefined
       if (!Array.isArray(members) || members.length < 2) throw new Error(`${source} stage ${st.id}: exchange requires >= 2 members`)
       if (members.filter((m) => m.initiates).length !== 1) throw new Error(`${source} stage ${st.id}: exchange requires exactly 1 initiates=true member`)
-      return { id: st.id, topology: "exchange", preamble: st.preamble as string | undefined, max_turns: st.max_turns as number | undefined, members, check: st.check as string | undefined }
+      return { ...base, topology: "exchange", preamble: st.preamble as string | undefined, max_turns: st.max_turns as number | undefined, members, level: asLevel(st.level, `${source} stage ${st.id}.level`) }
     }
     throw new Error(`${source} stage ${st.id}: invalid topology "${String(st.topology)}"`)
   })
+  validateStages(stages, source)
 
   return {
-    name: hdr.name.trim(),
-    agent: (hdr.agent as string) ?? "opencode",
-    level: asLevel(hdr.level, `${source} [spur].level`),
-    effort: ((hdr.effort as EffortLevel) ?? "medium"),
-    max_rounds: (hdr.max_rounds as number) ?? 2,
-    slots: (hdr.slots as number) ?? 3,
-    deadline_s: (hdr.deadline_s as number) ?? 600,
-    mode: ((hdr.mode as RunMode) ?? "readonly"),
-    roots: (hdr.roots as string[]) ?? [],
-    command: hdr.command as string[] | undefined,
-    stages,
+    name: hdr.name.trim(), agent: (hdr.agent as string) ?? "opencode",
+    level: asLevel(hdr.level, `${source} [spur].level`), effort: (hdr.effort as EffortLevel) ?? "medium",
+    max_rounds: (hdr.max_rounds as number) ?? 2, slots: (hdr.slots as number) ?? 3,
+    deadline_s: (hdr.deadline_s as number) ?? 600, mode: (hdr.mode as RunMode) ?? "readonly",
+    roots: (hdr.roots as string[]) ?? [], command: hdr.command as string[] | undefined, stages,
   }
 }
 
@@ -195,6 +199,7 @@ export async function runSpur(
   const spec = typeof specOrPath === "string" ? parseSpurToml(readFileSync(specOrPath, "utf8"), specOrPath) : specOrPath
   refuseDirectModels(spec, "spec")
   refuseDirectModels(opts, "opts")
+  const hasDag = validateStages(spec.stages, spec.name)
   const repo = resolve(opts.repo)
   const effort: EffortLevel = opts.effort ?? spec.effort
   const slots = Math.max(1, opts.slots ?? spec.slots)
@@ -259,23 +264,32 @@ export async function runSpur(
 
   try {
     ladders = agentLadders(spec.agent)
-    for (const stage of spec.stages) {
+    const stageSummaries = new Map<string, string>()
+    const upstreamPrefix = (deps?: string[]) => !hasDag || !deps?.length ? "" : `## Upstream Results (Blackboard)\n${deps.map((d) => {
+      const text = (stageSummaries.get(d) ?? "").trim(), topic = `spur:${spec.name}:${d}`
+      return `### ${d} (topic: ${topic})\n${text.length > 2000 ? `${text.slice(0, 2000)}\n[...truncated; call knowledge_search("${topic}") for full text]` : text}`
+    }).join("\n\n")}`
+    const withPrefix = (prefix: string, body?: string) => (prefix ? (body ? `${prefix}\n\n${body}` : prefix) : body)
+    const executeStage = async (stage: SpurStage) => {
       store.appendEvent(runId, "stage_start", { id: stage.id, topology: stage.topology })
+      const prefix = upstreamPrefix(stage.depends_on)
+      let summary = ""
       if (stage.topology === "gate") {
-        const res = await runShell(stage.run, repo, { ...opts.env, WHL_STAGE: stage.id, WHL_REPO: repo, WHL_RUN_DIR: runDir }, 300_000)
+        const res = await runShell(stage.run, repo, { ...opts.env, WHL_STAGE: stage.id, WHL_REPO: repo, WHL_RUN_DIR: runDir, ...(hasDag && stage.depends_on?.length ? { WHL_UPSTREAM_IDS: stage.depends_on.join(",") } : {}) }, 300_000)
         const sr: StageResult = { id: stage.id, topology: "gate", ok: res.ok, outputs: { gate: res.stdout }, reason: res.ok ? undefined : (res.stderr || res.stdout).trim() }
         stageResults.push(sr)
-        allOutputs[stage.id] = res.stdout
+        allOutputs[stage.id] = summary = res.stdout
         if (!res.ok) throw new Error(`gate "${stage.id}" failed: ${sr.reason}`)
       } else if (stage.topology === "solo") {
-        const w = await runWorkerAndCheck(stage.id, "solo", stage.brief, stage.check, stage.level)
+        const w = await runWorkerAndCheck(stage.id, "solo", withPrefix(prefix, stage.brief)!, stage.check, stage.level)
         stageResults.push({ id: stage.id, topology: "solo", ok: true, outputs: { solo: w.text } })
-        allOutputs[stage.id] = w.text
+        allOutputs[stage.id] = summary = w.text
       } else if (stage.topology === "parallel") {
         const active = stage.units.filter((u) => EFFORT_RANK[u.min_effort ?? "low"] <= EFFORT_RANK[effort])
         const unitWorktrees: Record<string, { worktree: string; branch?: string }> = {}
+        const preamble = withPrefix(prefix, stage.preamble)
         const outcomes = await mapPool(active, slots, async (u) => {
-          const brief = stage.preamble ? `${stage.preamble}\n\n${u.brief}` : u.brief
+          const brief = preamble ? `${preamble}\n\n${u.brief}` : u.brief
           let unitCwd = repo
           if (spec.mode === "worktree") {
             const alloc = (deps.worktreeFactory ?? allocateWorktree)(repo, `${runId}-${u.id}`)
@@ -300,18 +314,20 @@ export async function runSpur(
           if (!o.ok) errs.push(`${o.id}: ${o.error}`)
         }
         const ok = errs.length === 0
+        summary = Object.entries(outputs).map(([k, v]) => `[${k}]\n${v}`).join("\n\n")
         stageResults.push({ id: stage.id, topology: "parallel", ok, outputs, ...(Object.keys(unitWorktrees).length ? { worktrees: unitWorktrees } : {}), reason: ok ? undefined : errs.join("; ") })
         if (!ok) throw new Error(`parallel "${stage.id}" failed: ${errs.join("; ")}`)
       } else if (stage.topology === "exchange") {
         const sessions = new Map<string, ReturnType<typeof openWorker>>()
         let failure: unknown
+        const preamble = withPrefix(prefix, stage.preamble)
         try {
           for (const m of stage.members) {
-            const fullBrief = stage.preamble ? `${stage.preamble}\n\n${m.brief}` : m.brief
+            const fullBrief = preamble ? `${preamble}\n\n${m.brief}` : m.brief
             sessions.set(m.name, openWorker(stage.id, m.name, fullBrief, m.level ?? stage.level))
           }
           let speaker = stage.members.find((m) => m.initiates)!
-          let incoming = stage.preamble ? `${stage.preamble}\n\n${speaker.brief}` : speaker.brief
+          let incoming = preamble ? `${preamble}\n\n${speaker.brief}` : speaker.brief
           const started = new Set<string>()
           const transcript: string[] = []
           const maxTurns = stage.max_turns ?? 8
@@ -323,7 +339,7 @@ export async function runSpur(
             const sess = sessions.get(speaker.name)!
             const promptText = started.has(speaker.name) || turn === 0
               ? incoming
-              : `${stage.preamble ? `${stage.preamble}\n\n` : ""}${speaker.brief}\n\n-----\n${incoming}`
+              : `${preamble ? `${preamble}\n\n` : ""}${speaker.brief}\n\n-----\n${incoming}`
             started.add(speaker.name)
             const reply = (await sess.worker.prompt(promptText)).text
             transcript.push(`[${speaker.name}] ${reply}`)
@@ -350,20 +366,47 @@ export async function runSpur(
             speaker = stage.members.find((m) => m.name === nextName)!
             incoming = directive?.kind === "to" && directive.body ? directive.body : reply
           }
+          summary = transcript.join("\n\n")
           if (!stopped) {
             flush()
             const chk = await grade(), reason = `exchange "${stage.id}" reached max_turns (${maxTurns}) without STOP: ${(chk.stderr || chk.stdout).trim()}`
             if (!chk.ok) {
-              stageResults.push({ id: stage.id, topology: "exchange", ok: false, outputs: { transcript: transcript.join("\n\n") }, reason })
+              stageResults.push({ id: stage.id, topology: "exchange", ok: false, outputs: { transcript: summary }, reason })
               throw new Error(reason)
             }
           }
-          stageResults.push({ id: stage.id, topology: "exchange", ok: true, outputs: { transcript: transcript.join("\n\n") } })
+          stageResults.push({ id: stage.id, topology: "exchange", ok: true, outputs: { transcript: summary } })
         } catch (err) { failure = err; throw err } finally {
           await Promise.all([...sessions.values()].map(async (s) => { await s.worker.stop().catch(() => {}); s.settle(failure) }))
         }
       }
-      store.appendEvent(runId, "stage_done", { id: stage.id })
+      if (hasDag) {
+        stageSummaries.set(stage.id, summary)
+        const knowledgeId = `k-${randomBytes(4).toString("hex")}`
+        store.publishKnowledge({ id: knowledgeId, repo, topic: `spur:${spec.name}:${stage.id}`, files: [], body: summary.slice(0, 8000) })
+        store.appendEvent(runId, "stage_done", { id: stage.id, knowledge_id: knowledgeId })
+      } else {
+        store.appendEvent(runId, "stage_done", { id: stage.id })
+      }
+    }
+    if (!hasDag) {
+      for (const stage of spec.stages) await executeStage(stage)
+    } else {
+      const done = new Set<string>(), running = new Map<string, Promise<void>>(), remaining = new Map(spec.stages.map((s) => [s.id, s]))
+      let firstError: Error | null = null
+      while (remaining.size > 0 || running.size > 0) {
+        if (!firstError) {
+          for (const [id, st] of remaining) {
+            if (running.size >= slots) break
+            if (!(st.depends_on ?? []).every((d) => done.has(d))) continue
+            remaining.delete(id)
+            running.set(id, executeStage(st).then(() => { done.add(id) }).catch((e) => { firstError ??= e as Error }).finally(() => { running.delete(id) }))
+          }
+        }
+        if (!running.size) break
+        await Promise.race(running.values())
+      }
+      if (firstError) throw firstError
     }
     store.updateRun(runId, { status: "done", summary: `spur ${spec.name} done (${stageResults.length} stages)` })
     return { ok: true, runId, status: "done", effort, modelsUsed: [...modelsUsed], stages: stageResults, outputs: allOutputs }

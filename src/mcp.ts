@@ -204,7 +204,7 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
     deadline_s: z.number().int().min(10).default(600),
     mode: z.enum(["readonly", "worktree"]).default("readonly"),
     roots: z.array(z.string()).default([]),
-    stages: z.array(z.record(z.unknown())).min(1).describe('Array of stages: {id, topology:"gate"|"solo"|"parallel"|"exchange", run|brief|units|members, preamble?, check?}'),
+    stages: z.array(z.record(z.unknown())).min(1).describe('Array of stages: {id, topology:"gate"|"solo"|"parallel"|"exchange", depends_on?, run|brief|units|members, preamble?, check?}'),
   }).passthrough().optional().describe("Inline SpurSpec (use when no spur_path TOML exists); parallel + mode='worktree' isolates each unit in its own worktree")
 
   server.registerTool(
