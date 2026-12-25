@@ -31,9 +31,12 @@ export type RunRecord = {
   session_id?: string; status: string; summary?: string; job_id: string; job_type: JobType; created_at: number; updated_at: number
 }
 
+export const KNOWLEDGE_SCOPES = ["job", "public"] as const
+export type KnowledgeScope = (typeof KNOWLEDGE_SCOPES)[number]
+
 export type KnowledgeRecord = {
   id: string; session_id?: string; repo: string; commit_sha?: string; topic: string
-  files: string[]; body: string; job_id?: string; run_id?: string; author?: string; created_at: number
+  files: string[]; body: string; job_id?: string; run_id?: string; author?: string; scope: KnowledgeScope; created_at: number
 }
 
 export type KnowledgeReadVia = "search" | "consult_cache" | "spur_inject"
@@ -80,7 +83,8 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE TABLE IF NOT EXISTS knowledge (
   id TEXT PRIMARY KEY, session_id TEXT, repo TEXT NOT NULL, commit_sha TEXT, topic TEXT NOT NULL,
-  files_json TEXT NOT NULL, body TEXT NOT NULL, job_id TEXT, run_id TEXT, author TEXT, created_at INTEGER NOT NULL
+  files_json TEXT NOT NULL, body TEXT NOT NULL, job_id TEXT, run_id TEXT, author TEXT,
+  scope TEXT NOT NULL DEFAULT 'public', created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS knowledge_reads (
   id INTEGER PRIMARY KEY AUTOINCREMENT, knowledge_id TEXT NOT NULL, reader_run_id TEXT, reader_job_id TEXT,
@@ -123,7 +127,8 @@ const rowToRun = (r: Record<string, unknown>): RunRecord => ({
 const rowToKnowledge = (r: Record<string, unknown>): KnowledgeRecord => ({
   id: String(r.id), session_id: optStr(r.session_id), repo: String(r.repo), commit_sha: optStr(r.commit_sha),
   topic: String(r.topic), files: parseJson<string[]>(r.files_json, []), body: String(r.body),
-  job_id: optStr(r.job_id), run_id: optStr(r.run_id), author: optStr(r.author), created_at: Number(r.created_at),
+  job_id: optStr(r.job_id), run_id: optStr(r.run_id), author: optStr(r.author),
+  scope: (r.scope === "job" ? "job" : "public") as KnowledgeScope, created_at: Number(r.created_at),
 })
 
 const rowToKnowledgeRead = (r: Record<string, unknown>): KnowledgeReadRecord => ({
@@ -156,8 +161,8 @@ export function openStore(dbPath = defaultDbPath()) {
   if (!runCols.has("job_id")) db.exec("ALTER TABLE runs ADD COLUMN job_id TEXT NOT NULL DEFAULT 'history'")
   if (!runCols.has("job_type")) db.exec("ALTER TABLE runs ADD COLUMN job_type TEXT NOT NULL DEFAULT 'history'")
   const kCols = new Set((db.prepare("PRAGMA table_info(knowledge)").all() as Array<{ name: string }>).map((c) => c.name))
-  for (const col of ["job_id", "run_id", "author"] as const) {
-    if (!kCols.has(col)) db.exec(`ALTER TABLE knowledge ADD COLUMN ${col} TEXT`)
+  for (const [col, def] of [["job_id", "TEXT"], ["run_id", "TEXT"], ["author", "TEXT"], ["scope", "TEXT NOT NULL DEFAULT 'public'"]] as const) {
+    if (!kCols.has(col)) db.exec(`ALTER TABLE knowledge ADD COLUMN ${col} ${def}`)
   }
 
   return {
@@ -237,29 +242,50 @@ export function openStore(dbPath = defaultDbPath()) {
     listRuns(limit = 30): RunRecord[] {
       return (db.prepare("SELECT * FROM runs ORDER BY created_at DESC LIMIT ?").all(limit) as Record<string, unknown>[]).map(rowToRun)
     },
-    publishKnowledge(entry: Omit<KnowledgeRecord, "created_at"> & { created_at?: number }) {
+    publishKnowledge(entry: Omit<KnowledgeRecord, "created_at" | "scope"> & { scope?: KnowledgeScope; created_at?: number }) {
       const ts = entry.created_at ?? Date.now()
       db.exec("BEGIN")
       try {
         db.prepare(`
-          INSERT INTO knowledge (id, session_id, repo, commit_sha, topic, files_json, body, job_id, run_id, author, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(entry.id, entry.session_id ?? null, entry.repo, entry.commit_sha ?? null, entry.topic, JSON.stringify(entry.files), entry.body, entry.job_id ?? null, entry.run_id ?? null, entry.author ?? null, ts)
+          INSERT INTO knowledge (id, session_id, repo, commit_sha, topic, files_json, body, job_id, run_id, author, scope, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(entry.id, entry.session_id ?? null, entry.repo, entry.commit_sha ?? null, entry.topic, JSON.stringify(entry.files), entry.body, entry.job_id ?? null, entry.run_id ?? null, entry.author ?? null, entry.scope ?? "public", ts)
         db.prepare("INSERT INTO knowledge_fts (id, topic, repo, body) VALUES (?, ?, ?, ?)").run(entry.id, entry.topic, entry.repo, entry.body)
         db.exec("COMMIT")
       } catch (err) { db.exec("ROLLBACK"); throw err }
     },
-    searchKnowledge(query: string, opts?: { repo?: string; job_id?: string; limit?: number }): KnowledgeRecord[] {
+    setKnowledgeScope(id: string, scope: KnowledgeScope): boolean {
+      return Number(db.prepare("UPDATE knowledge SET scope = ? WHERE id = ?").run(scope, id).changes) > 0
+    },
+    deleteKnowledge(ids: string[]): number {
+      const clean = [...new Set(ids.filter(Boolean))]
+      if (!clean.length) return 0
+      db.exec("BEGIN")
+      try {
+        let deleted = 0
+        for (const id of clean) {
+          db.prepare("DELETE FROM knowledge_reads WHERE knowledge_id = ?").run(id)
+          db.prepare("DELETE FROM knowledge_fts WHERE id = ?").run(id)
+          deleted += Number(db.prepare("DELETE FROM knowledge WHERE id = ?").run(id).changes)
+        }
+        db.exec("COMMIT")
+        return deleted
+      } catch (err) { db.exec("ROLLBACK"); throw err }
+    },
+    searchKnowledge(query: string, opts?: { repo?: string; job_id?: string; caller_job_id?: string; include_all_jobs?: boolean; limit?: number }): KnowledgeRecord[] {
       const fts = toFtsQuery(query)
       const limit = opts?.limit ?? 10
-      const base = fts
-        ? "SELECT k.* FROM knowledge_fts f JOIN knowledge k ON k.id = f.id"
-        : "SELECT * FROM knowledge"
+      const p = fts ? "k." : ""
+      const base = fts ? "SELECT k.* FROM knowledge_fts f JOIN knowledge k ON k.id = f.id" : "SELECT * FROM knowledge"
       const clauses: string[] = []
       const params: (string | number)[] = []
       if (fts) { clauses.push("knowledge_fts MATCH ?"); params.push(fts) }
-      if (opts?.repo) { clauses.push(fts ? "k.repo = ?" : "repo = ?"); params.push(opts.repo) }
-      if (opts?.job_id) { clauses.push(fts ? "k.job_id = ?" : "job_id = ?"); params.push(opts.job_id) }
+      if (opts?.repo) { clauses.push(`${p}repo = ?`); params.push(opts.repo) }
+      if (opts?.job_id) { clauses.push(`${p}job_id = ?`); params.push(opts.job_id) }
+      else if (!opts?.include_all_jobs) {
+        if (opts?.caller_job_id) { clauses.push(`(${p}scope = 'public' OR ${p}job_id = ?)`); params.push(opts.caller_job_id) }
+        else clauses.push(`${p}scope = 'public'`)
+      }
       const where = clauses.length ? ` WHERE ${clauses.join(" AND ")}` : ""
       const order = fts ? " ORDER BY rank LIMIT ?" : " ORDER BY created_at DESC LIMIT ?"
       params.push(limit)

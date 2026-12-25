@@ -56,7 +56,7 @@ export async function consultSession(
   const targetSessionId = req.session_id ?? team?.session_id
   const agent = req.agent ?? team?.agent
   const repo = resolve(req.repo ?? team?.repo ?? process.cwd())
-  const cached = req.skip_cache ? [] : store.searchKnowledge(req.question, { repo, limit: 5 })
+  const cached = req.skip_cache ? [] : store.searchKnowledge(req.question, { repo, caller_job_id: process.env.WHL_JOB_ID || undefined, limit: 5 })
   if (cached.length > 0) store.recordKnowledgeReads(cached.map((k) => k.id), { run_id: process.env.WHL_RUN_ID || undefined, job_id: process.env.WHL_JOB_ID || undefined, team: process.env.WHL_TEAM || req.team || "consult", query: req.question, via: "consult_cache" })
 
   if (req.cache_only || (cached.length > 0 && !req.team && !req.session_id)) {
@@ -122,6 +122,7 @@ export async function consultSession(
       job_id: consultJobId,
       run_id: runId,
       author: consultTeam,
+      scope: "public",
     })
     store.updateRun(runId, { session_id: session.sessionId, status: "done", summary: res.text.slice(0, 500) })
 

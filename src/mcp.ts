@@ -9,7 +9,7 @@ import { JOB_TYPES } from "./jobs.ts"
 import { LEVELS } from "./models.ts"
 import { runPrReview, type ReviewDeps } from "./review.ts"
 import { runSpur, type SpurDeps, type SpurSpec } from "./spur.ts"
-import type { Store } from "./store.ts"
+import { KNOWLEDGE_SCOPES, type Store } from "./store.ts"
 import { diffWorktree, reapAllWorktrees, reapWorktree } from "./worktree.ts"
 
 const LEVEL = z.enum(LEVELS).optional().describe('model tier — "thinking" (large model) or "simple" (small model); default: simple at effort low, else thinking')
@@ -159,11 +159,12 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
         job_id: z.string().optional().describe("Job id this note belongs to (auto-stamped from WHL_JOB_ID inside spawned workers)"),
         run_id: z.string().optional().describe("Run id of the writer (auto-stamped from WHL_RUN_ID inside spawned workers)"),
         author: z.string().optional().describe("Writer label (auto-stamped from WHL_TEAM inside spawned workers)"),
+        scope: z.enum(KNOWLEDGE_SCOPES).optional().describe('Visibility: "job" (working scratchpad, default inside spawned workers) or "public" (durable institutional memory, default for coordinators)'),
       },
     },
-    async ({ topic, repo, body, commit_sha, files, session_id, job_id, run_id, author }) => {
+    async ({ topic, repo, body, commit_sha, files, session_id, job_id, run_id, author, scope }) => {
       const amb = ambientLineage(), id = `k-${randomBytes(4).toString("hex")}`
-      store.publishKnowledge({ id, topic, repo, body, commit_sha, files: files ?? [], session_id, job_id: job_id ?? amb.job_id, run_id: run_id ?? amb.run_id, author: author ?? amb.team })
+      store.publishKnowledge({ id, topic, repo, body, commit_sha, files: files ?? [], session_id, job_id: job_id ?? amb.job_id, run_id: run_id ?? amb.run_id, author: author ?? amb.team, scope: scope ?? (amb.job_id ? "job" : "public") })
       return jsonText({ ok: true, id })
     },
   )
@@ -171,18 +172,20 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
   server.registerTool(
     "knowledge_search",
     {
-      description: "Search shared knowledge notes published by past or live pro sessions.",
+      description: "Search shared knowledge notes (returns public notes plus your own job's scratchpad notes by default).",
       inputSchema: {
         query: z.string(), repo: z.string().optional(),
         job_id: z.string().optional().describe("Optional filter to notes published under one job_id"),
         reader_job_id: z.string().optional().describe("Job id of the caller for read lineage (auto-stamped from WHL_JOB_ID inside workers)"),
         reader: z.string().optional().describe("Reader label for read lineage (auto-stamped from WHL_TEAM inside workers)"),
+        include_all_jobs: z.boolean().optional().describe("Set true to include private job-scoped scratch notes from other jobs"),
         limit: z.number().int().min(1).max(50).optional(),
       },
     },
-    async ({ query, repo, job_id, reader_job_id, reader, limit }) => {
-      const amb = ambientLineage(), results = store.searchKnowledge(query, { repo, job_id, limit })
-      if (results.length > 0) store.recordKnowledgeReads(results.map((r) => r.id), { run_id: amb.run_id, job_id: reader_job_id ?? amb.job_id ?? job_id, team: reader ?? amb.team ?? "coordinator", query, via: "search" })
+    async ({ query, repo, job_id, reader_job_id, reader, include_all_jobs, limit }) => {
+      const amb = ambientLineage(), callerJobId = reader_job_id ?? amb.job_id
+      const results = store.searchKnowledge(query, { repo, job_id, caller_job_id: callerJobId, include_all_jobs, limit })
+      if (results.length > 0) store.recordKnowledgeReads(results.map((r) => r.id), { run_id: amb.run_id, job_id: callerJobId ?? job_id, team: reader ?? amb.team ?? "coordinator", query, via: "search" })
       return jsonText({ results })
     },
   )

@@ -610,9 +610,11 @@ brief = "TASK:2 recall@10"
     assert.match(seenBriefs["0b"], /LABELED_SET_SHA=abc123/)
     assert.match(seenBriefs["0b"], /knowledge_search\("spur:gantt-prep:0a"\)/)
     assert.doesNotMatch(seenBriefs["0b"], /TAIL_MARKER/, "brief excerpt should cap at 2000 chars")
-    const hits = store.searchKnowledge("TAIL_MARKER", { repo: resolve(repo) })
+    assert.equal(store.searchKnowledge("TAIL_MARKER", { repo: resolve(repo) }).length, 0, "spur DAG stage notes are job-scoped and do not pollute outside jobs")
+    const hits = store.searchKnowledge("TAIL_MARKER", { repo: resolve(repo), job_id: res.jobId })
     assert.equal(hits.length, 1, "Blackboard stores full upstream output beyond 2000-char brief cap")
     assert.equal(hits[0].topic, "spur:gantt-prep:0a")
+    assert.equal(hits[0].scope, "job")
 
     // Legacy sequential spur does NOT publish stage notes to Blackboard (protects pr_review INV-11)
     const legacyStore = openStore(":memory:")
