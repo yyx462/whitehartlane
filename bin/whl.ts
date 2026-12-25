@@ -31,7 +31,7 @@ function takeMulti(args: string[], flag: string): string[] {
   return out
 }
 
-const VALUE_FLAGS = new Set("--repo --cwd --level --mode --file --base --agent --effort --max-rounds --slots --topic --body --reason --job --type".split(" "))
+const VALUE_FLAGS = new Set("--repo --cwd --level --mode --file --base --agent --effort --max-rounds --slots --topic --body --reason --job --type --author".split(" "))
 const CMD_FLAGS: Record<string, string> = { mcp: "", teams: "", models: "", status: "", abort: "--reason", ask: "--repo --cwd --level --mode --file --show --keep --async --job --type", consult: "--skip-cache", spur: "--repo --level --effort --max-rounds --slots", review: "--repo --base --agent --level --effort --max-rounds", diff: "--stat --base", reap: "--all --force" }
 
 function unknownFlag(args: string[], allowed: string): string | undefined {
@@ -54,7 +54,7 @@ async function main() {
     return
   }
   if (args.includes("--model")) { console.error(modelRefusal("--model")); process.exitCode = 2; return }
-  const bad = (cmd === "knowledge" || cmd in CMD_FLAGS) ? unknownFlag(args.slice(1), cmd === "knowledge" ? (args[1] === "add" ? "--topic --repo --body" : "--repo") : CMD_FLAGS[cmd]) : undefined
+  const bad = (cmd === "knowledge" || cmd in CMD_FLAGS) ? unknownFlag(args.slice(1), cmd === "knowledge" ? (args[1] === "add" ? "--topic --repo --body --job --author" : "--repo --job") : CMD_FLAGS[cmd]) : undefined
   if (bad) return usageError(`Unknown flag: ${bad}\n\n${usage()}`)
   if (cmd === "models") return console.log(JSON.stringify(loadModels(), null, 2))
 
@@ -121,18 +121,18 @@ async function main() {
     if (cmd === "knowledge") {
       const sub = args[1]
       if (sub === "search") {
-        const query = args[2] ?? ""
-        const repo = takeOpt(args.slice(3), "--repo")
-        console.log(JSON.stringify(store.searchKnowledge(query, { repo }), null, 2))
+        const query = args[2] ?? "", repo = takeOpt(args.slice(3), "--repo"), jobId = takeOpt(args.slice(3), "--job")
+        const hits = store.searchKnowledge(query, { repo, job_id: jobId })
+        if (hits.length > 0) store.recordKnowledgeReads(hits.map((h) => h.id), { run_id: process.env.WHL_RUN_ID || undefined, job_id: process.env.WHL_JOB_ID || jobId || undefined, team: process.env.WHL_TEAM || "cli", query, via: "search" })
+        console.log(JSON.stringify(hits, null, 2))
         return
       }
       if (sub === "add") {
-        const topic = takeOpt(args, "--topic")
-        const repo = takeOpt(args, "--repo") ?? process.cwd()
-        const body = takeOpt(args, "--body")
-        if (!topic || !body) return usageError("Usage: whl knowledge add --topic <t> --repo <r> --body <b>")
+        const topic = takeOpt(args, "--topic"), repo = takeOpt(args, "--repo") ?? process.cwd(), body = takeOpt(args, "--body")
+        const jobId = takeOpt(args, "--job") ?? (process.env.WHL_JOB_ID || undefined), author = takeOpt(args, "--author") ?? (process.env.WHL_TEAM || undefined)
+        if (!topic || !body) return usageError("Usage: whl knowledge add --topic <t> --repo <r> --body <b> [--job <id>] [--author <name>]")
         const id = `k-${randomBytes(4).toString("hex")}`
-        store.publishKnowledge({ id, topic, repo, body, files: [] })
+        store.publishKnowledge({ id, topic, repo, body, files: [], job_id: jobId, run_id: process.env.WHL_RUN_ID || undefined, author })
         console.log(JSON.stringify({ ok: true, id }))
         return
       }

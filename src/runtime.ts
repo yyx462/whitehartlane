@@ -17,6 +17,7 @@ export type StartSessionOpts = {
   show?: boolean
   keep?: boolean
   command?: string[]
+  env?: Record<string, string>
   deadlineMs?: number
   onEvent?: (kind: string, payload: unknown) => void
   jevRunner?: (prompt: string) => "allow" | "deny" | null
@@ -98,7 +99,7 @@ export const acpRuntime: AgentRuntime = {
     const child = spawn(cmd[0], cmd.slice(1), {
       cwd: opts.cwd,
       stdio: ["pipe", "pipe", "pipe"],
-      env: process.env,
+      env: opts.env ? { ...process.env, ...opts.env } : process.env,
     })
     let stderrBuf = ""
     child.stderr?.on("data", (d: Buffer) => { stderrBuf = (stderrBuf + d.toString("utf8")).slice(-2000) })
@@ -329,7 +330,11 @@ export const hcRuntime: AgentRuntime = {
     const deadlineMs = opts.deadlineMs ?? 600_000
     const timeoutSec = Math.max(1, Math.ceil(deadlineMs / 1000))
     const run = opts.hcRunner ?? createDefaultHcRunner(deadlineMs + 10_000)
-    const argv = buildHcArgv(opts)
+    const baseArgv = buildHcArgv(opts)
+    const envPairs = Object.entries(opts.env ?? {}).map(([k, v]) => `${k}=${v}`)
+    const argv = envPairs.length
+      ? (baseArgv[0] === "env" ? ["env", ...envPairs, ...baseArgv.slice(1)] : ["env", ...envPairs, ...baseArgv])
+      : baseArgv
     if (opts.model && opts.agent === "custom") throw new Error(`cannot set model "${opts.model}": a custom command runs as written under --show / --keep`)
     const raw = run(["run", "--bg", "--json", "--cwd", opts.cwd, "--", ...argv])
     let tid = ""
