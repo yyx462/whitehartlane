@@ -62,12 +62,22 @@ export function buildWorkerPrompt(req: DispatchRequest, team: TeamRecord): strin
   return parts.join("\n\n")
 }
 
-export async function dispatchTask(store: Store, req: DispatchRequest, deps: DispatchDeps = {}): Promise<DispatchResult> {
-  const team = store.getTeam(req.to)
-  if (!team) {
-    const known = store.listTeams().map((t) => t.name).join(", ") || "(none)"
-    throw new Error(`Unknown team "${req.to}". Available teams: ${known}`)
+const ROLE_TAG = /^[A-Za-z0-9][A-Za-z0-9_-]{1,23}$/
+
+function resolveTarget(store: Store, to: string, mode?: RunMode): TeamRecord {
+  const exact = store.getTeam(to)
+  if (exact) return exact
+  const i = to.indexOf(":"), base = i > 0 ? store.getTeam(to.slice(0, i)) : null
+  if (base && ROLE_TAG.test(to.slice(i + 1))) return { ...base, name: to }
+  if ((mode === "readonly" || mode === "worktree") && ROLE_TAG.test(to)) {
+    return { name: to, kind: "static", description: "ad-hoc role", agent: "opencode", skills: [], roots: [], mode, accepts_followup: false, updated_at: 0 }
   }
+  const known = store.listTeams().map((t) => t.name).join(", ") || "(none)"
+  throw new Error(`Unknown team "${to}". Available cards: ${known} — or pass mode ("readonly" | "worktree") with a 2..24-char role tag (e.g. "tests", "sql-optimizer", "IAA")`)
+}
+
+export async function dispatchTask(store: Store, req: DispatchRequest, deps: DispatchDeps = {}): Promise<DispatchResult> {
+  const team = resolveTarget(store, req.to, req.mode)
 
   const msgId = `m-${randomBytes(4).toString("hex")}`
   const mode: RunMode = req.mode ?? team.mode

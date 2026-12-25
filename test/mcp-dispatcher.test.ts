@@ -342,3 +342,71 @@ test("team_ask lints a caller's job_id against YYYYMMDD-HHMMSS-<slug>, types the
     rmSync(repo, { recursive: true, force: true })
   }
 })
+
+test("team_ask accepts ad-hoc role tags (with explicit mode) and <card>:<role> inheritance without a separate role column", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-adhoc-role-"))
+  const store = openStore(":memory:")
+  store.upsertTeam({
+    name: "emil-ui",
+    kind: "static",
+    description: "UI preset",
+    agent: "custom",
+    command: ["node", fakeAgentPath],
+    skills: ["@animate"],
+    roots: ["/tmp/extra-root"],
+    mode: "worktree",
+    accepts_followup: false,
+  })
+  const seen: Array<{ agent: string; mode: string; roots: string[]; env?: Record<string, string>; brief: string }> = []
+  const deps = {
+    runtimeFactory: () => ({
+      async start(opts: { agent: string; mode: string; allowedRoots: string[]; env?: Record<string, string>; brief: string }) {
+        seen.push({ agent: opts.agent, mode: opts.mode, roots: opts.allowedRoots, env: opts.env, brief: opts.brief })
+        return { sessionId: `s-${seen.length}`, sessionMode: "new" as const, async prompt() { return { text: "ok", stopReason: "end_turn" } }, async stop() {} }
+      },
+    }),
+    worktreeFactory: (r: string) => ({ cwd: r, reused: true }),
+  }
+
+  try {
+    // 1. Ad-hoc role with explicit mode: runs.team & WHL_TEAM carry the role tag directly (case preserved for acronyms like IAA).
+    const r1 = await dispatchTask(store, { to: "sql-optimizer", goal: "Tune query", repo, mode: "worktree", wait: true }, deps)
+    assert.equal(r1.ok, true)
+    assert.equal(store.getRun(r1.runId!)?.team, "sql-optimizer")
+    assert.equal(seen[0].agent, "opencode")
+    assert.equal(seen[0].mode, "worktree")
+    assert.equal(seen[0].env?.WHL_TEAM, "sql-optimizer")
+
+    const r2 = await dispatchTask(store, { to: "IAA", goal: "Check inter-annotator agreement", repo, mode: "readonly", wait: true }, deps)
+    assert.equal(r2.ok, true)
+    assert.equal(store.getRun(r2.runId!)?.team, "IAA")
+    assert.equal(seen[1].env?.WHL_TEAM, "IAA")
+
+    // 2. Scoped preset card (<card>:<role>) inherits card roots/skills/agent/mode while stamping the scoped name.
+    const r3 = await dispatchTask(store, { to: "emil-ui:popover", goal: "Polish popover", repo, wait: true }, deps)
+    assert.equal(r3.ok, true)
+    assert.equal(store.getRun(r3.runId!)?.team, "emil-ui:popover")
+    assert.equal(seen[2].agent, "custom")
+    assert.deepEqual(seen[2].roots, ["/tmp/extra-root"])
+    assert.match(seen[2].brief, /^@animate/)
+    assert.equal(seen[2].env?.WHL_TEAM, "emil-ui:popover")
+
+    // 3. Typo protection: unknown name WITHOUT explicit mode is rejected.
+    await assert.rejects(
+      () => dispatchTask(store, { to: "emil_ui", goal: "Typo", repo, wait: true }, deps),
+      /Unknown team "emil_ui"/,
+    )
+
+    // 4. Format lint: spaces, 1-char, >24-char, or invalid card suffix are rejected even with mode.
+    for (const badTo of ["a", "has space", "this-role-tag-is-way-too-long-for-pill", "emil-ui:bad tag", "emil-ui:a:b"]) {
+      await assert.rejects(
+        () => dispatchTask(store, { to: badTo, goal: "Bad", repo, mode: "readonly", wait: true }, deps),
+        /Unknown team/,
+        badTo,
+      )
+    }
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
