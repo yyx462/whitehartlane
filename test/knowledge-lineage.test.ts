@@ -232,3 +232,102 @@ test("spur DAG stamps job_id/run_id/author on stage knowledge and logs spur_inje
     rmSync(repo, { recursive: true, force: true })
   }
 })
+
+test("knowledge scope isolates job-private scratchpad notes from other jobs, supports promote to public, and deletes cleanly from FTS5", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-k-scope-"))
+  const store = openStore(":memory:")
+  const server = createWhlMcpServer(store)
+  const [clientTx, serverTx] = InMemoryTransport.createLinkedPair()
+  const client = new Client({ name: "test-scope", version: "1.0.0" })
+
+  const prevJob = process.env.WHL_JOB_ID
+  const prevRun = process.env.WHL_RUN_ID
+  const prevTeam = process.env.WHL_TEAM
+  try {
+    await Promise.all([server.connect(serverTx), client.connect(clientTx)])
+    const jobA = "20261225-140000-alpha-job"
+    const jobB = "20261225-140500-beta-job"
+
+    // 1. Spawned worker inside jobA defaults to scope="job"
+    process.env.WHL_JOB_ID = jobA
+    process.env.WHL_RUN_ID = "r-a1"
+    process.env.WHL_TEAM = "worker"
+    const pubInner = parseToolJson(await client.callTool({
+      name: "knowledge_publish",
+      arguments: { topic: "wip-schema", repo, body: "ALPHA_SECRET_WIP draft column layout" },
+    }))
+    assert.equal(pubInner.ok, true)
+
+    // 2. Top-level coordinator (no WHL_JOB_ID) defaults to scope="public", even when tagging job_id
+    delete process.env.WHL_JOB_ID
+    delete process.env.WHL_RUN_ID
+    delete process.env.WHL_TEAM
+    const pubPublic = parseToolJson(await client.callTool({
+      name: "knowledge_publish",
+      arguments: { topic: "verified-rule", repo, job_id: jobA, body: "PUBLIC_DURABLE_FACT verified rule" },
+    }))
+    assert.equal(pubPublic.ok, true)
+
+    // 3. Another job (jobB) sees ONLY public notes, never jobA's scratchpad
+    process.env.WHL_JOB_ID = jobB
+    process.env.WHL_RUN_ID = "r-b1"
+    process.env.WHL_TEAM = "research"
+    const bScratch = parseToolJson(await client.callTool({
+      name: "knowledge_search",
+      arguments: { query: "ALPHA_SECRET_WIP", repo },
+    }))
+    assert.equal(bScratch.results.length, 0, "jobB must not see jobA's job-scoped scratch note")
+
+    const bConsult = parseToolJson(await client.callTool({
+      name: "session_consult",
+      arguments: { question: "ALPHA_SECRET_WIP", repo, cache_only: true },
+    }))
+    assert.equal(bConsult.cached_hits.length, 0, "session_consult cache must not leak other job's scratch notes")
+
+    const bPublic = parseToolJson(await client.callTool({
+      name: "knowledge_search",
+      arguments: { query: "PUBLIC_DURABLE_FACT", repo },
+    }))
+    assert.equal(bPublic.results.length, 1, "jobB sees public notes")
+
+    // 4. Sibling inside jobA sees its own job-scoped note
+    process.env.WHL_JOB_ID = jobA
+    process.env.WHL_RUN_ID = "r-a2"
+    const aSelf = parseToolJson(await client.callTool({
+      name: "knowledge_search",
+      arguments: { query: "ALPHA_SECRET_WIP", repo },
+    }))
+    assert.equal(aSelf.results.length, 1, "sibling in jobA sees jobA's scratch note")
+    assert.equal(aSelf.results[0].scope, "job")
+
+    // 5. include_all_jobs escape hatch lets jobB inspect cross-job scratch explicitly
+    process.env.WHL_JOB_ID = jobB
+    const bForensic = parseToolJson(await client.callTool({
+      name: "knowledge_search",
+      arguments: { query: "ALPHA_SECRET_WIP", repo, include_all_jobs: true },
+    }))
+    assert.equal(bForensic.results.length, 1)
+
+    // 6. Promoting job -> public makes it visible to jobB by default
+    assert.equal(store.setKnowledgeScope(pubInner.id, "public"), true)
+    const bAfterPromote = parseToolJson(await client.callTool({
+      name: "knowledge_search",
+      arguments: { query: "ALPHA_SECRET_WIP", repo },
+    }))
+    assert.equal(bAfterPromote.results.length, 1)
+    assert.equal(bAfterPromote.results[0].scope, "public")
+
+    // 7. deleteKnowledge cleans knowledge + knowledge_fts + knowledge_reads atomically
+    assert.equal(store.deleteKnowledge([pubInner.id]), 1)
+    assert.equal(store.searchKnowledge("ALPHA_SECRET_WIP", { repo, include_all_jobs: true }).length, 0, "no FTS5 ghost hits after delete")
+    assert.equal(store.listKnowledgeReads(pubInner.id).length, 0, "knowledge_reads cleaned on delete")
+  } finally {
+    if (prevJob === undefined) delete process.env.WHL_JOB_ID; else process.env.WHL_JOB_ID = prevJob
+    if (prevRun === undefined) delete process.env.WHL_RUN_ID; else process.env.WHL_RUN_ID = prevRun
+    if (prevTeam === undefined) delete process.env.WHL_TEAM; else process.env.WHL_TEAM = prevTeam
+    await client.close().catch(() => {})
+    await server.close().catch(() => {})
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})

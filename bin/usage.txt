@@ -11,8 +11,8 @@ Usage:
   whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--level thinking|simple] [--effort low|medium|high|auto] [--max-rounds N]
   whl diff <id> [--stat] [--base <ref>]    Show worktree diff for a run or message
   whl reap [<id> | --all] [--force]        Remove finished whl worktree(s)
-  whl knowledge search <query> [--repo <dir>] [--job <id>]
-  whl knowledge add --topic <t> --repo <r> --body <b> [--job <id>] [--author <name>]
+  whl knowledge search <query> [--repo <dir>] [--job <id>] [--all-jobs]
+  whl knowledge add --topic <t> --repo <r> --body <b> [--job <id>] [--author <name>] [--scope job|public]
   whl --version | -v
 
 Models: whl never takes a model id — --model, model =, fallback_models = are refused. A run names a LEVEL instead:

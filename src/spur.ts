@@ -400,7 +400,7 @@ export async function runSpur(
         stageSummaries.set(stage.id, summary)
         const knowledgeId = `k-${randomBytes(4).toString("hex")}`
         stageKnowledgeIds.set(stage.id, knowledgeId)
-        store.publishKnowledge({ id: knowledgeId, repo, topic: `spur:${spec.name}:${stage.id}`, files: [], body: summary.slice(0, 8000), job_id: jobId, run_id: stageLastRunId.get(stage.id) ?? runId, author: stage.id })
+        store.publishKnowledge({ id: knowledgeId, repo, topic: `spur:${spec.name}:${stage.id}`, files: [], body: summary.slice(0, 8000), job_id: jobId, run_id: stageLastRunId.get(stage.id) ?? runId, author: stage.id, scope: "job" })
         store.appendEvent(runId, "stage_done", { id: stage.id, knowledge_id: knowledgeId })
       } else {
         store.appendEvent(runId, "stage_done", { id: stage.id })
