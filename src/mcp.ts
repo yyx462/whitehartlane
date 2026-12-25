@@ -76,7 +76,7 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
     {
       description: "Spawn a specialist worker on the Blackboard (ACP default; isolated gwt worktree for writers). For swarms, call multiple times with wait=false then supervise via team_poll.",
       inputSchema: {
-        to: z.string().min(1).describe('Team Card name from team_list (e.g. "worker", "research", "emil-ui")'),
+        to: z.string().min(1).describe('Worker role tag or Team Card: pass a compact 2..24-char topic role (e.g. "tests", "correctness", "data", "verification", "benchmark", "IAA", "sql-optimizer", "sql-debugger") with explicit mode, a card from team_list ("worker", "emil-ui"), or "<card>:<role>" (e.g. "emil-ui:popover")'),
         goal: z.string().min(1).describe("Self-contained brief: open with invocable @skills if needed, exact files/seams owned, and done criteria"),
         repo: z.string().min(1).describe("Absolute path to the target repo or trunk worktree"),
         cwd: z.string().optional().describe("Explicit working directory (skips worktree allocation if set)"),
