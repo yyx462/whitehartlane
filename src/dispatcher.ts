@@ -166,6 +166,7 @@ export async function dispatchTask(store: Store, req: DispatchRequest, deps: Dis
       show: req.show,
       keep: req.keep,
       command: team.command,
+      env: { WHL_JOB_ID: jobId, WHL_RUN_ID: runId, WHL_TEAM: team.name },
       jevRunner: deps.jevRunner,
       onEvent: (kind, payload) => {
         store.appendEvent(runId, kind, payload)

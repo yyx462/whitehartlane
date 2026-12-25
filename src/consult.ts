@@ -57,6 +57,7 @@ export async function consultSession(
   const agent = req.agent ?? team?.agent
   const repo = resolve(req.repo ?? team?.repo ?? process.cwd())
   const cached = req.skip_cache ? [] : store.searchKnowledge(req.question, { repo, limit: 5 })
+  if (cached.length > 0) store.recordKnowledgeReads(cached.map((k) => k.id), { run_id: process.env.WHL_RUN_ID || undefined, job_id: process.env.WHL_JOB_ID || undefined, team: process.env.WHL_TEAM || req.team || "consult", query: req.question, via: "consult_cache" })
 
   if (req.cache_only || (cached.length > 0 && !req.team && !req.session_id)) {
     return {
@@ -72,15 +73,17 @@ export async function consultSession(
   }
 
   const runId = `r-${randomBytes(4).toString("hex")}`
+  const consultJobId = mintJobId(req.question, runId)
+  const consultTeam = team?.name ?? "consult"
   store.createRun({
     id: runId,
     kind: "consult",
-    team: team?.name ?? "consult",
+    team: consultTeam,
     agent,
     cwd: repo,
     session_id: targetSessionId,
     status: "running",
-    job_id: mintJobId(req.question, runId),
+    job_id: consultJobId,
   })
 
   const prompt = buildConsultPrompt(req.question)
@@ -96,6 +99,7 @@ export async function consultSession(
       brief: prompt,
       forkSessionId: targetSessionId,
       command: team?.command,
+      env: { WHL_JOB_ID: consultJobId, WHL_RUN_ID: runId, WHL_TEAM: consultTeam },
       deadlineMs: req.deadline_ms,
       jevRunner: deps.jevRunner,
       onEvent: (kind, payload) => store.appendEvent(runId, kind, payload),
@@ -115,6 +119,9 @@ export async function consultSession(
       topic: req.question.slice(0, 80),
       files: [],
       body: res.text,
+      job_id: consultJobId,
+      run_id: runId,
+      author: consultTeam,
     })
     store.updateRun(runId, { session_id: session.sessionId, status: "done", summary: res.text.slice(0, 500) })
 

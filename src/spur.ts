@@ -226,14 +226,19 @@ export async function runSpur(
   const stageResults: StageResult[] = []
   const allOutputs: Record<string, string> = {}
   const modelsUsed = new Set<string>()
+  const stageKnowledgeIds = new Map<string, string>()
+  const stageLastRunId = new Map<string, string>()
 
-  const openWorker = (stageId: string, unitId: string, brief: string, pin?: Level, unitCwd = repo) => {
+  const openWorker = (stageId: string, unitId: string, brief: string, pin?: Level, unitCwd = repo, injectedKids?: string[]) => {
     const level = asLevel(pin, `${stageId}.${unitId}: level`) ?? runLevel
     const id = `${runId}-${stageId}${unitId === "solo" ? "" : `-${unitId}`}`
-    store.createRun({ id, kind: "spur-unit", team: `${opts.team ?? spec.name}:${stageId}${unitId === "solo" ? "" : `:${unitId}`}`, agent: spec.agent, cwd: unitCwd, worktree: unitCwd !== repo ? unitCwd : undefined, status: "running", job_id: jobId, job_type: jobType })
+    const unitTeam = `${opts.team ?? spec.name}:${stageId}${unitId === "solo" ? "" : `:${unitId}`}`
+    stageLastRunId.set(stageId, id)
+    store.createRun({ id, kind: "spur-unit", team: unitTeam, agent: spec.agent, cwd: unitCwd, worktree: unitCwd !== repo ? unitCwd : undefined, status: "running", job_id: jobId, job_type: jobType })
+    if (injectedKids?.length) store.recordKnowledgeReads(injectedKids, { run_id: id, job_id: jobId, team: unitTeam, via: "spur_inject" })
     const worker = ladderWorker(runtime, {
       agent: spec.agent, cwd: unitCwd, mode: spec.mode, allowedRoots: spec.roots,
-      brief, command: spec.command, deadlineMs, jevRunner: deps.jevRunner,
+      brief, command: spec.command, env: { WHL_JOB_ID: jobId, WHL_RUN_ID: id, WHL_TEAM: unitTeam }, deadlineMs, jevRunner: deps.jevRunner,
       onEvent: (k, p) => {
         if (k === "model") {
           const mp = p as { model: string; sessionId?: string }
@@ -248,8 +253,8 @@ export async function runSpur(
     return { worker, settle: (err?: unknown) => store.updateRun(id, { status: err ? "failed" : "done", summary: (err ? (err as Error).message : `${stageId}.${unitId} done`).slice(0, 500) }) }
   }
 
-  const runWorkerAndCheck = async (stageId: string, unitId: string, brief: string, check?: string, level?: Level, unitCwd = repo) => {
-    const { worker, settle } = openWorker(stageId, unitId, brief, level, unitCwd)
+  const runWorkerAndCheck = async (stageId: string, unitId: string, brief: string, check?: string, level?: Level, unitCwd = repo, injectedKids?: string[]) => {
+    const { worker, settle } = openWorker(stageId, unitId, brief, level, unitCwd, injectedKids)
     try {
       let res = await worker.prompt(brief)
       const outPath = join(runDir, `${stageId}-${unitId}.txt`)
@@ -282,15 +287,17 @@ export async function runSpur(
     const executeStage = async (stage: SpurStage) => {
       store.appendEvent(runId, "stage_start", { id: stage.id, topology: stage.topology })
       const prefix = upstreamPrefix(stage.depends_on)
+      const injectedKids = hasDag ? (stage.depends_on ?? []).map((d) => stageKnowledgeIds.get(d)).filter((x): x is string => Boolean(x)) : []
       let summary = ""
       if (stage.topology === "gate") {
+        if (injectedKids.length) store.recordKnowledgeReads(injectedKids, { run_id: runId, job_id: jobId, team: `${opts.team ?? spec.name}:${stage.id}`, via: "spur_inject" })
         const res = await runShell(stage.run, repo, { ...opts.env, WHL_STAGE: stage.id, WHL_REPO: repo, WHL_RUN_DIR: runDir, ...(hasDag && stage.depends_on?.length ? { WHL_UPSTREAM_IDS: stage.depends_on.join(",") } : {}) }, 300_000)
         const sr: StageResult = { id: stage.id, topology: "gate", ok: res.ok, outputs: { gate: res.stdout }, reason: res.ok ? undefined : (res.stderr || res.stdout).trim() }
         stageResults.push(sr)
         allOutputs[stage.id] = summary = res.stdout
         if (!res.ok) throw new Error(`gate "${stage.id}" failed: ${sr.reason}`)
       } else if (stage.topology === "solo") {
-        const w = await runWorkerAndCheck(stage.id, "solo", withPrefix(prefix, stage.brief)!, stage.check, stage.level)
+        const w = await runWorkerAndCheck(stage.id, "solo", withPrefix(prefix, stage.brief)!, stage.check, stage.level, repo, injectedKids)
         stageResults.push({ id: stage.id, topology: "solo", ok: true, outputs: { solo: w.text } })
         allOutputs[stage.id] = summary = w.text
       } else if (stage.topology === "parallel") {
@@ -309,7 +316,7 @@ export async function runSpur(
             }
           }
           try {
-            const w = await runWorkerAndCheck(stage.id, u.id, brief, stage.check, u.level ?? stage.level, unitCwd)
+            const w = await runWorkerAndCheck(stage.id, u.id, brief, stage.check, u.level ?? stage.level, unitCwd, injectedKids)
             return { id: u.id, ok: true, text: w.text }
           } catch (err) {
             return { id: u.id, ok: false, text: "", error: (err as Error).message }
@@ -333,7 +340,7 @@ export async function runSpur(
         try {
           for (const m of stage.members) {
             const fullBrief = preamble ? `${preamble}\n\n${m.brief}` : m.brief
-            sessions.set(m.name, openWorker(stage.id, m.name, fullBrief, m.level ?? stage.level))
+            sessions.set(m.name, openWorker(stage.id, m.name, fullBrief, m.level ?? stage.level, repo, injectedKids))
           }
           let speaker = stage.members.find((m) => m.initiates)!
           let incoming = preamble ? `${preamble}\n\n${speaker.brief}` : speaker.brief
@@ -392,7 +399,8 @@ export async function runSpur(
       if (hasDag) {
         stageSummaries.set(stage.id, summary)
         const knowledgeId = `k-${randomBytes(4).toString("hex")}`
-        store.publishKnowledge({ id: knowledgeId, repo, topic: `spur:${spec.name}:${stage.id}`, files: [], body: summary.slice(0, 8000) })
+        stageKnowledgeIds.set(stage.id, knowledgeId)
+        store.publishKnowledge({ id: knowledgeId, repo, topic: `spur:${spec.name}:${stage.id}`, files: [], body: summary.slice(0, 8000), job_id: jobId, run_id: stageLastRunId.get(stage.id) ?? runId, author: stage.id })
         store.appendEvent(runId, "stage_done", { id: stage.id, knowledge_id: knowledgeId })
       } else {
         store.appendEvent(runId, "stage_done", { id: stage.id })

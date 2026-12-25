@@ -33,7 +33,14 @@ export type RunRecord = {
 
 export type KnowledgeRecord = {
   id: string; session_id?: string; repo: string; commit_sha?: string; topic: string
-  files: string[]; body: string; created_at: number
+  files: string[]; body: string; job_id?: string; run_id?: string; author?: string; created_at: number
+}
+
+export type KnowledgeReadVia = "search" | "consult_cache" | "spur_inject"
+
+export type KnowledgeReadRecord = {
+  id: number; knowledge_id: string; reader_run_id?: string; reader_job_id?: string
+  reader_team?: string; reader_session_id?: string; query?: string; via: KnowledgeReadVia; created_at: number
 }
 
 export type EventRecord = { id: number; run_id: string; kind: string; payload: unknown; created_at: number }
@@ -73,8 +80,13 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE TABLE IF NOT EXISTS knowledge (
   id TEXT PRIMARY KEY, session_id TEXT, repo TEXT NOT NULL, commit_sha TEXT, topic TEXT NOT NULL,
-  files_json TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL
+  files_json TEXT NOT NULL, body TEXT NOT NULL, job_id TEXT, run_id TEXT, author TEXT, created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS knowledge_reads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, knowledge_id TEXT NOT NULL, reader_run_id TEXT, reader_job_id TEXT,
+  reader_team TEXT, reader_session_id TEXT, query TEXT, via TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_reads_kid ON knowledge_reads(knowledge_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(id UNINDEXED, topic, repo, body);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, kind TEXT NOT NULL, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL
@@ -110,7 +122,15 @@ const rowToRun = (r: Record<string, unknown>): RunRecord => ({
 
 const rowToKnowledge = (r: Record<string, unknown>): KnowledgeRecord => ({
   id: String(r.id), session_id: optStr(r.session_id), repo: String(r.repo), commit_sha: optStr(r.commit_sha),
-  topic: String(r.topic), files: parseJson<string[]>(r.files_json, []), body: String(r.body), created_at: Number(r.created_at),
+  topic: String(r.topic), files: parseJson<string[]>(r.files_json, []), body: String(r.body),
+  job_id: optStr(r.job_id), run_id: optStr(r.run_id), author: optStr(r.author), created_at: Number(r.created_at),
+})
+
+const rowToKnowledgeRead = (r: Record<string, unknown>): KnowledgeReadRecord => ({
+  id: Number(r.id), knowledge_id: String(r.knowledge_id), reader_run_id: optStr(r.reader_run_id),
+  reader_job_id: optStr(r.reader_job_id), reader_team: optStr(r.reader_team),
+  reader_session_id: optStr(r.reader_session_id), query: optStr(r.query),
+  via: String(r.via) as KnowledgeReadVia, created_at: Number(r.created_at),
 })
 
 function buildPatch(patch: Record<string, string | undefined>) {
@@ -135,6 +155,10 @@ export function openStore(dbPath = defaultDbPath()) {
   const runCols = new Set((db.prepare("PRAGMA table_info(runs)").all() as Array<{ name: string }>).map((c) => c.name))
   if (!runCols.has("job_id")) db.exec("ALTER TABLE runs ADD COLUMN job_id TEXT NOT NULL DEFAULT 'history'")
   if (!runCols.has("job_type")) db.exec("ALTER TABLE runs ADD COLUMN job_type TEXT NOT NULL DEFAULT 'history'")
+  const kCols = new Set((db.prepare("PRAGMA table_info(knowledge)").all() as Array<{ name: string }>).map((c) => c.name))
+  for (const col of ["job_id", "run_id", "author"] as const) {
+    if (!kCols.has(col)) db.exec(`ALTER TABLE knowledge ADD COLUMN ${col} TEXT`)
+  }
 
   return {
     dbPath,
@@ -218,26 +242,43 @@ export function openStore(dbPath = defaultDbPath()) {
       db.exec("BEGIN")
       try {
         db.prepare(`
-          INSERT INTO knowledge (id, session_id, repo, commit_sha, topic, files_json, body, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(entry.id, entry.session_id ?? null, entry.repo, entry.commit_sha ?? null, entry.topic, JSON.stringify(entry.files), entry.body, ts)
+          INSERT INTO knowledge (id, session_id, repo, commit_sha, topic, files_json, body, job_id, run_id, author, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(entry.id, entry.session_id ?? null, entry.repo, entry.commit_sha ?? null, entry.topic, JSON.stringify(entry.files), entry.body, entry.job_id ?? null, entry.run_id ?? null, entry.author ?? null, ts)
         db.prepare("INSERT INTO knowledge_fts (id, topic, repo, body) VALUES (?, ?, ?, ?)").run(entry.id, entry.topic, entry.repo, entry.body)
         db.exec("COMMIT")
       } catch (err) { db.exec("ROLLBACK"); throw err }
     },
-    searchKnowledge(query: string, opts?: { repo?: string; limit?: number }): KnowledgeRecord[] {
+    searchKnowledge(query: string, opts?: { repo?: string; job_id?: string; limit?: number }): KnowledgeRecord[] {
       const fts = toFtsQuery(query)
       const limit = opts?.limit ?? 10
       const base = fts
-        ? "SELECT k.* FROM knowledge_fts f JOIN knowledge k ON k.id = f.id WHERE knowledge_fts MATCH ?"
+        ? "SELECT k.* FROM knowledge_fts f JOIN knowledge k ON k.id = f.id"
         : "SELECT * FROM knowledge"
-      const repoFilter = opts?.repo ? (fts ? " AND k.repo = ?" : " WHERE repo = ?") : ""
-      const order = fts ? " ORDER BY rank LIMIT ?" : " ORDER BY created_at DESC LIMIT ?"
+      const clauses: string[] = []
       const params: (string | number)[] = []
-      if (fts) params.push(fts)
-      if (opts?.repo) params.push(opts.repo)
+      if (fts) { clauses.push("knowledge_fts MATCH ?"); params.push(fts) }
+      if (opts?.repo) { clauses.push(fts ? "k.repo = ?" : "repo = ?"); params.push(opts.repo) }
+      if (opts?.job_id) { clauses.push(fts ? "k.job_id = ?" : "job_id = ?"); params.push(opts.job_id) }
+      const where = clauses.length ? ` WHERE ${clauses.join(" AND ")}` : ""
+      const order = fts ? " ORDER BY rank LIMIT ?" : " ORDER BY created_at DESC LIMIT ?"
       params.push(limit)
-      return (db.prepare(`${base}${repoFilter}${order}`).all(...params) as Record<string, unknown>[]).map(rowToKnowledge)
+      return (db.prepare(`${base}${where}${order}`).all(...params) as Record<string, unknown>[]).map(rowToKnowledge)
+    },
+    recordKnowledgeReads(knowledgeIds: string[], reader: { run_id?: string; job_id?: string; team?: string; session_id?: string; query?: string; via: KnowledgeReadVia; created_at?: number }) {
+      const ids = [...new Set(knowledgeIds.filter(Boolean))]
+      if (!ids.length) return
+      const ts = reader.created_at ?? Date.now()
+      const stmt = db.prepare("INSERT INTO knowledge_reads (knowledge_id, reader_run_id, reader_job_id, reader_team, reader_session_id, query, via, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      db.exec("BEGIN")
+      try {
+        for (const kid of ids) stmt.run(kid, reader.run_id ?? null, reader.job_id ?? null, reader.team ?? null, reader.session_id ?? null, reader.query ?? null, reader.via, ts)
+        db.exec("COMMIT")
+      } catch (err) { db.exec("ROLLBACK"); throw err }
+    },
+    listKnowledgeReads(knowledgeId?: string): KnowledgeReadRecord[] {
+      const rows = knowledgeId ? db.prepare("SELECT * FROM knowledge_reads WHERE knowledge_id = ? ORDER BY id ASC").all(knowledgeId) : db.prepare("SELECT * FROM knowledge_reads ORDER BY id ASC").all()
+      return (rows as Record<string, unknown>[]).map(rowToKnowledgeRead)
     },
     appendEvent(runId: string, kind: string, payload: unknown) {
       db.prepare("INSERT INTO events (run_id, kind, payload_json, created_at) VALUES (?, ?, ?, ?)").run(runId, kind, JSON.stringify(payload ?? null), Date.now())

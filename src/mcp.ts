@@ -147,22 +147,23 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
     async ({ id, reason }) => jsonText(abortTask(store, id, reason)),
   )
 
+  const ambientLineage = () => ({ job_id: process.env.WHL_JOB_ID || undefined, run_id: process.env.WHL_RUN_ID || undefined, team: process.env.WHL_TEAM || undefined })
+
   server.registerTool(
     "knowledge_publish",
     {
       description: "Publish a concise knowledge note from a pro session into the shared FTS5 Blackboard.",
       inputSchema: {
-        topic: z.string().min(1),
-        repo: z.string().min(1),
-        body: z.string().min(1),
-        commit_sha: z.string().optional(),
-        files: z.array(z.string()).optional(),
-        session_id: z.string().optional(),
+        topic: z.string().min(1), repo: z.string().min(1), body: z.string().min(1),
+        commit_sha: z.string().optional(), files: z.array(z.string()).optional(), session_id: z.string().optional(),
+        job_id: z.string().optional().describe("Job id this note belongs to (auto-stamped from WHL_JOB_ID inside spawned workers)"),
+        run_id: z.string().optional().describe("Run id of the writer (auto-stamped from WHL_RUN_ID inside spawned workers)"),
+        author: z.string().optional().describe("Writer label (auto-stamped from WHL_TEAM inside spawned workers)"),
       },
     },
-    async ({ topic, repo, body, commit_sha, files, session_id }) => {
-      const id = `k-${randomBytes(4).toString("hex")}`
-      store.publishKnowledge({ id, topic, repo, body, commit_sha, files: files ?? [], session_id })
+    async ({ topic, repo, body, commit_sha, files, session_id, job_id, run_id, author }) => {
+      const amb = ambientLineage(), id = `k-${randomBytes(4).toString("hex")}`
+      store.publishKnowledge({ id, topic, repo, body, commit_sha, files: files ?? [], session_id, job_id: job_id ?? amb.job_id, run_id: run_id ?? amb.run_id, author: author ?? amb.team })
       return jsonText({ ok: true, id })
     },
   )
@@ -172,12 +173,18 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
     {
       description: "Search shared knowledge notes published by past or live pro sessions.",
       inputSchema: {
-        query: z.string(),
-        repo: z.string().optional(),
+        query: z.string(), repo: z.string().optional(),
+        job_id: z.string().optional().describe("Optional filter to notes published under one job_id"),
+        reader_job_id: z.string().optional().describe("Job id of the caller for read lineage (auto-stamped from WHL_JOB_ID inside workers)"),
+        reader: z.string().optional().describe("Reader label for read lineage (auto-stamped from WHL_TEAM inside workers)"),
         limit: z.number().int().min(1).max(50).optional(),
       },
     },
-    async ({ query, repo, limit }) => jsonText({ results: store.searchKnowledge(query, { repo, limit }) }),
+    async ({ query, repo, job_id, reader_job_id, reader, limit }) => {
+      const amb = ambientLineage(), results = store.searchKnowledge(query, { repo, job_id, limit })
+      if (results.length > 0) store.recordKnowledgeReads(results.map((r) => r.id), { run_id: amb.run_id, job_id: reader_job_id ?? amb.job_id ?? job_id, team: reader ?? amb.team ?? "coordinator", query, via: "search" })
+      return jsonText({ results })
+    },
   )
 
   server.registerTool(
