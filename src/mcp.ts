@@ -156,15 +156,16 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
       inputSchema: {
         topic: z.string().min(1), repo: z.string().min(1), body: z.string().min(1),
         commit_sha: z.string().optional(), files: z.array(z.string()).optional(), session_id: z.string().optional(),
-        job_id: z.string().optional().describe("Job id this note belongs to (auto-stamped from WHL_JOB_ID inside spawned workers)"),
+        job_id: z.string().optional().describe("Job id this note belongs to (auto-stamped from WHL_JOB_ID inside spawned workers; REFUSED when none resolves and unlinked is not set)"),
         run_id: z.string().optional().describe("Run id of the writer (auto-stamped from WHL_RUN_ID inside spawned workers)"),
         author: z.string().optional().describe("Writer label (auto-stamped from WHL_TEAM inside spawned workers)"),
         scope: z.enum(KNOWLEDGE_SCOPES).optional().describe('Visibility: "job" (working scratchpad, default inside spawned workers) or "public" (durable institutional memory, default for coordinators)'),
+        unlinked: z.boolean().optional().describe("Set true only for a deliberate job-less note. Without a job_id from the caller or the ambient WHL_JOB_ID, a publish is REFUSED"),
       },
     },
-    async ({ topic, repo, body, commit_sha, files, session_id, job_id, run_id, author, scope }) => {
+    async ({ topic, repo, body, commit_sha, files, session_id, job_id, run_id, author, scope, unlinked }) => {
       const amb = ambientLineage(), id = `k-${randomBytes(4).toString("hex")}`
-      store.publishKnowledge({ id, topic, repo, body, commit_sha, files: files ?? [], session_id, job_id: job_id ?? amb.job_id, run_id: run_id ?? amb.run_id, author: author ?? amb.team, scope: scope ?? (amb.job_id ? "job" : "public") })
+      store.publishKnowledge({ id, topic, repo, body, commit_sha, files: files ?? [], session_id, job_id: job_id ?? amb.job_id, run_id: run_id ?? amb.run_id, author: author ?? amb.team, scope: scope ?? (amb.job_id ? "job" : "public"), unlinked })
       return jsonText({ ok: true, id })
     },
   )

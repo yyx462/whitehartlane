@@ -12,7 +12,7 @@ Usage:
   whl diff <id> [--stat] [--base <ref>]    Show worktree diff for a run or message
   whl reap [<id> | --all] [--force]        Remove finished whl worktree(s)
   whl knowledge search <query> [--repo <dir>] [--job <id>] [--all-jobs]
-  whl knowledge add --topic <t> --repo <r> --body <b> [--job <id>] [--author <name>] [--scope job|public]
+  whl knowledge add --topic <t> --repo <r> --body <b> [--job <id>] [--author <name>] [--scope job|public] [--unlinked]
   whl --version | -v
 
 Models: whl never takes a model id — --model, model =, fallback_models = are refused. A run names a LEVEL instead:

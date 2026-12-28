@@ -95,3 +95,19 @@ bug that escapes review adds an entry — that is the compounding trick
   deadline and dropped the sentence, and 0 of 26 reviews completed.
   On one 167-line diff, one run each, the budgetless brief took
   1023 s and the budgeted one 514 s).
+- **INV-13 A knowledge note carries lineage or says it is unlinked.**
+  `store.publishKnowledge` (`src/store.ts`) is the one owner: a note
+  whose `job_id` resolves neither from the caller nor from the ambient
+  `WHL_JOB_ID` is refused unless the caller passes `unlinked: true` —
+  a deliberate job-less note. Every door inherits it: MCP
+  `knowledge_publish` (a coordinator has no `WHL_*` env, so it passes
+  `job_id` or `unlinked`), CLI `whl knowledge add` (`--job` /
+  `--unlinked`), and the internal writers (`review.ts`, `spur.ts`,
+  `consult.ts`) always stamp. Test: a coordinator publish with neither
+  is `isError` naming both exits and writes nothing; `unlinked: true`
+  writes a note with no `job_id`; a `pr_review` verdict note carries
+  the review's `job_id`/`run_id` (the 2026-12-28 escape — all 7 notes
+  on the Blackboard had `job_id = NULL`, every coordinator and
+  `pr_review` publish was born unlinked and the Board filed them as
+  `legacy`; the `hud-logging` briefing was never read by its 6
+  workers).
