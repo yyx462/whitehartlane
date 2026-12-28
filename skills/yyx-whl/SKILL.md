@@ -23,7 +23,7 @@ and deterministic **`jev` permission gates**.
 | `team_ask` | Hand off a bounded task (`mode = "readonly" | "worktree"`, `hop_count <= 3`, `level = "thinking" | "simple"`, optional `wait`) |
 | `team_poll` | Check status and result branch/text for an async `team_ask` message |
 | `session_consult` | Ask shared FTS5 knowledge notes first, or fork (`acp-fork`) a pro session read-only |
-| `knowledge_publish` | Save a short repo/commit-tagged insight from a pro session into FTS5 |
+| `knowledge_publish` | Save a short repo/commit-tagged insight from a pro session into FTS5. Needs a `job_id` (auto-stamped inside spawned workers; a coordinator passes it) or `unlinked: true` for a deliberate job-less note — otherwise REFUSED |
 | `knowledge_search` | Search shared knowledge notes across sessions |
 | `spur_run` | Run a declarative 4-topology Spur (`gate`, `solo`, `parallel`, `exchange`) |
 | `pr_review` | Run smart, cheap PR review (`effort = auto|low|medium|high`, `level`, `max_rounds`, delta diff, `INV-8` proof gate) |
@@ -40,7 +40,7 @@ whl spur <file.toml> [--repo <dir>] [--level thinking|simple] [--effort low|medi
 whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--level thinking|simple] [--effort low|medium|high|auto] [--max-rounds N]
 whl status [id]
 whl knowledge search "<query>" [--repo <dir>]
-whl knowledge add --topic <t> --repo <r> --body <b>
+whl knowledge add --topic <t> --repo <r> --body <b> [--job <id>] [--unlinked]
 ```
 
 ## Hard Rules

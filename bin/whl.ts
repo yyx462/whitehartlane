@@ -54,7 +54,7 @@ async function main() {
     return
   }
   if (args.includes("--model")) { console.error(modelRefusal("--model")); process.exitCode = 2; return }
-  const bad = (cmd === "knowledge" || cmd in CMD_FLAGS) ? unknownFlag(args.slice(1), cmd === "knowledge" ? (args[1] === "add" ? "--topic --repo --body --job --author --scope" : "--repo --job --all-jobs") : CMD_FLAGS[cmd]) : undefined
+  const bad = (cmd === "knowledge" || cmd in CMD_FLAGS) ? unknownFlag(args.slice(1), cmd === "knowledge" ? (args[1] === "add" ? "--topic --repo --body --job --author --scope --unlinked" : "--repo --job --all-jobs") : CMD_FLAGS[cmd]) : undefined
   if (bad) return usageError(`Unknown flag: ${bad}\n\n${usage()}`)
   if (cmd === "models") return console.log(JSON.stringify(loadModels(), null, 2))
 
@@ -133,9 +133,9 @@ async function main() {
         const rawScope = takeOpt(args, "--scope")
         if (rawScope && !KNOWLEDGE_SCOPES.includes(rawScope as KnowledgeScope)) return usageError(`Invalid --scope "${rawScope}" (expected: job | public)`)
         const scope = (rawScope as KnowledgeScope | undefined) ?? (process.env.WHL_JOB_ID ? "job" : "public")
-        if (!topic || !body) return usageError("Usage: whl knowledge add --topic <t> --repo <r> --body <b> [--job <id>] [--author <name>] [--scope job|public]")
+        if (!topic || !body) return usageError("Usage: whl knowledge add --topic <t> --repo <r> --body <b> [--job <id>] [--author <name>] [--scope job|public] [--unlinked]")
         const id = `k-${randomBytes(4).toString("hex")}`
-        store.publishKnowledge({ id, topic, repo, body, files: [], job_id: jobId, run_id: process.env.WHL_RUN_ID || undefined, author, scope })
+        try { store.publishKnowledge({ id, topic, repo, body, files: [], job_id: jobId, run_id: process.env.WHL_RUN_ID || undefined, author, scope, unlinked: args.includes("--unlinked") }) } catch (e) { return usageError((e as Error).message) }
         console.log(JSON.stringify({ ok: true, id, scope }))
         return
       }

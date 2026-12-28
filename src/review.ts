@@ -226,6 +226,7 @@ export async function runPrReview(store: Store, req: ReviewRequest, deps: Review
     store.appendEvent(spurRes.runId, "review_meta", { branch, headSha, base, verdict, effort, models: spurRes.modelsUsed, round, changedLines, blockingCount: blocking.length, advisoryCount: advisory.length })
     store.publishKnowledge({
       id: `k-${randomBytes(4).toString("hex")}`,
+      job_id: spurRes.jobId, run_id: spurRes.runId, author: "pr-review",
       repo,
       commit_sha: headSha,
       topic: `pr-review ${branch} round ${round}: ${verdict}`,

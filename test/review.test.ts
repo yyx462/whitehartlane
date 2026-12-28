@@ -51,6 +51,13 @@ test("pr-review enforces auto-effort, INV-8 proof gate, delta diff, round cap, a
     assert.equal(rUnproven.advisory.length, 1)
     assert.deepEqual(rUnproven.modelsUsed, ["cheap/flash"], "effort low reviews on the simple ladder")
 
+    // The verdict note carries the review's lineage — never a silent unlinked note (INV-13)
+    const verdictNote = store.searchKnowledge("verdict", { include_all_jobs: true }).find((n) => n.topic.startsWith("pr-review "))
+    assert.ok(verdictNote, "an accept verdict publishes a knowledge note")
+    assert.equal(verdictNote.job_id, store.getRun(rUnproven.runId)?.job_id, "stamped with the review's job id")
+    assert.equal(verdictNote.run_id, rUnproven.runId)
+    assert.equal(verdictNote.author, "pr-review")
+
     // New commit with proven P1 -> reject
     writeFileSync(join(repo, "math.js"), "export const add = (a, b) => a - b // [TEST_REVIEW_PROVEN]\n")
     git(repo, ["add", "."])

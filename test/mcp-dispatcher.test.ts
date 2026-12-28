@@ -97,7 +97,7 @@ test("MCP server + dispatcher handles team_expose, team_list, team_ask sync/asyn
 
     await client.callTool({
       name: "knowledge_publish",
-      arguments: { topic: "auth retry", repo, body: "Never mutate auth.ts headers" },
+      arguments: { topic: "auth retry", repo, body: "Never mutate auth.ts headers", unlinked: true },
     })
     const k = parseToolJson(await client.callTool({
       name: "knowledge_search",

@@ -79,6 +79,7 @@ test("store round-trips teams, messages, runs, events, and FTS5 knowledge", () =
       topic: "clickhouse-oom batch size",
       files: ["src/Modal.tsx"],
       body: "Use max_block_size=8192 to avoid OOM in export-worker.",
+      unlinked: true,
     })
     // Punctuation like '-' and '/' must not crash FTS5 MATCH
     const hits = store.searchKnowledge("clickhouse-oom export-worker")

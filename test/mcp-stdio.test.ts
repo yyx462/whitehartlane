@@ -45,6 +45,8 @@ test("whl mcp exposes all 12 tools cleanly over real stdio transport", async () 
       assert.deepEqual(props(name).level.enum, ["thinking", "simple"], `${name}.level is an enum an agent can read`)
       assert.match(props(name).model.description ?? "", /REFUSED: whl never takes a model id/, `${name}.model says it is refused`)
     }
+    assert.ok(props("knowledge_publish").unlinked, "knowledge_publish.unlinked is in the schema an agent can read")
+    assert.match(props("knowledge_publish").job_id.description ?? "", /REFUSED/, "knowledge_publish.job_id says a missing lineage is refused")
     const res = await client.callTool({ name: "team_list", arguments: {} })
     const parsed = JSON.parse((res.content as Array<{ text?: string }>)[0]?.text ?? "{}")
     assert.equal(parsed.teams.length, 3)

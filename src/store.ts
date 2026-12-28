@@ -242,7 +242,8 @@ export function openStore(dbPath = defaultDbPath()) {
     listRuns(limit = 30): RunRecord[] {
       return (db.prepare("SELECT * FROM runs ORDER BY created_at DESC LIMIT ?").all(limit) as Record<string, unknown>[]).map(rowToRun)
     },
-    publishKnowledge(entry: Omit<KnowledgeRecord, "created_at" | "scope"> & { scope?: KnowledgeScope; created_at?: number }) {
+    publishKnowledge(entry: Omit<KnowledgeRecord, "created_at" | "scope"> & { scope?: KnowledgeScope; created_at?: number; unlinked?: boolean }) {
+      if (!entry.job_id && !entry.unlinked) throw new Error("job_id: whl refuses an unlinked note — pass job_id to group it under a job, or unlinked: true for a deliberate job-less note")
       const ts = entry.created_at ?? Date.now()
       db.exec("BEGIN")
       try {

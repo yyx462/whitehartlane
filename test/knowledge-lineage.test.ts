@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
@@ -12,7 +13,8 @@ import { runSpur, type SpurSpec } from "../src/spur.ts"
 import { openStore } from "../src/store.ts"
 import type { StartSessionOpts } from "../src/runtime.ts"
 
-process.env.WHL_MODELS = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures", "models.toml")
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
+process.env.WHL_MODELS = resolve(root, "test", "fixtures", "models.toml")
 
 function parseToolJson(res: unknown) {
   const text = (res as { content?: Array<{ text?: string }> }).content?.[0]?.text
@@ -329,5 +331,67 @@ test("knowledge scope isolates job-private scratchpad notes from other jobs, sup
     await server.close().catch(() => {})
     store.close()
     rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test("a note that resolves no job_id is refused unless unlinked: true — the store gate owns it and the MCP and CLI doors inherit it (the 7-of-7 unlinked Blackboard)", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-k-gate-"))
+  const home = mkdtempSync(join(tmpdir(), "whl-k-gate-home-"))
+  const store = openStore(":memory:")
+  const server = createWhlMcpServer(store)
+  const [clientTx, serverTx] = InMemoryTransport.createLinkedPair()
+  const client = new Client({ name: "test-gate", version: "1.0.0" })
+  const prevJob = process.env.WHL_JOB_ID
+  const prevRun = process.env.WHL_RUN_ID
+  const prevTeam = process.env.WHL_TEAM
+  const bare = { topic: "hud-logging-spec-location", repo, body: "The logging format spec moved: read formats/logging.md" }
+  try {
+    delete process.env.WHL_JOB_ID
+    delete process.env.WHL_RUN_ID
+    delete process.env.WHL_TEAM
+    await Promise.all([server.connect(serverTx), client.connect(clientTx)])
+
+    // 1. The store is the one owner: no job_id anywhere and no unlinked flag throws before anything is written
+    assert.throws(() => store.publishKnowledge({ id: "k-bare", files: [], ...bare }), /job_id: whl refuses an unlinked note/)
+    assert.equal(store.searchKnowledge("logging", { include_all_jobs: true }).length, 0)
+
+    // 2. A coordinator has no WHL_* env: the MCP door refuses it with an error that names both exits
+    const refused = await client.callTool({ name: "knowledge_publish", arguments: bare }) as { isError?: boolean; content: Array<{ text?: string }> }
+    assert.equal(refused.isError, true)
+    assert.match(refused.content[0].text ?? "", /job_id: whl refuses an unlinked note/)
+    assert.match(refused.content[0].text ?? "", /pass job_id .* or unlinked: true/, "the refusal names both exits")
+    assert.equal(store.searchKnowledge("logging", { include_all_jobs: true }).length, 0, "a refused publish writes nothing")
+
+    // 3. The same publish under the job it belongs to lands under that job
+    const jobId = "20261228-140139-hud-logging-all-dags"
+    const linked = parseToolJson(await client.callTool({ name: "knowledge_publish", arguments: { ...bare, job_id: jobId } }))
+    assert.equal(linked.ok, true)
+    assert.equal(store.searchKnowledge("", { job_id: jobId }).find((n) => n.id === linked.id)?.job_id, jobId)
+
+    // 4. A deliberate job-less note says so and is written with no job_id
+    const deliberate = parseToolJson(await client.callTool({ name: "knowledge_publish", arguments: { topic: "amazon-v2-invariants", repo, body: "check.sh runs the lane", unlinked: true } }))
+    assert.equal(deliberate.ok, true)
+    const deliberateNote = store.searchKnowledge("", { include_all_jobs: true }).find((n) => n.id === deliberate.id)
+    assert.ok(deliberateNote, "an explicit unlinked note is written")
+    assert.equal(deliberateNote.job_id, undefined)
+
+    // 5. The CLI door inherits the same gate: a usage error when bare, written with --unlinked
+    const env = { ...process.env, WHL_HOME: home, WHL_DB: join(home, "whl.db"), WHL_TEAMS_DIR: home } as NodeJS.ProcessEnv
+    const add = (extra: string[]) => spawnSync(process.execPath, ["--experimental-strip-types", join(root, "bin", "whl.ts"), "knowledge", "add", "--topic", "cli-note", "--repo", repo, "--body", "cli body", ...extra], { encoding: "utf8", timeout: 8_000, env })
+    const cliRefused = add([])
+    assert.equal(cliRefused.status, 2, `bare add exits 2 (usage error); stderr: ${cliRefused.stderr}`)
+    assert.match(cliRefused.stderr, /job_id: whl refuses an unlinked note/)
+    const cliDeliberate = add(["--unlinked"])
+    assert.equal(cliDeliberate.status, 0, cliDeliberate.stderr)
+    assert.match(cliDeliberate.stdout, /"ok":true/)
+  } finally {
+    if (prevJob === undefined) delete process.env.WHL_JOB_ID; else process.env.WHL_JOB_ID = prevJob
+    if (prevRun === undefined) delete process.env.WHL_RUN_ID; else process.env.WHL_RUN_ID = prevRun
+    if (prevTeam === undefined) delete process.env.WHL_TEAM; else process.env.WHL_TEAM = prevTeam
+    await client.close().catch(() => {})
+    await server.close().catch(() => {})
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
   }
 })
