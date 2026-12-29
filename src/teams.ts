@@ -3,10 +3,10 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { parse as parseToml } from "smol-toml"
 import { asLevel, refuseDirectModels, type Level } from "./models.ts"
+import { baseAgent, isValidAgent, VALID_AGENTS } from "./runtime.ts"
 import type { EffortLevel, RunMode, Store, TeamRecord } from "./store.ts"
 
 const VALID_NAME = /^[a-z][a-z0-9_-]{0,31}$/
-const VALID_AGENTS = new Set(["opencode", "claude", "codex", "gemini", "pi", "grok", "agy", "custom"])
 const VALID_EFFORT = new Set(["low", "medium", "high"])
 const ALLOWED_KEYS = new Set([
   "name", "description", "agent", "level", "effort", "max_rounds",
@@ -33,8 +33,8 @@ export function parseTeamCard(tomlText: string, sourcePath: string): Omit<TeamRe
   if (typeof raw.description !== "string" || !raw.description.trim()) {
     throw new Error(`${sourcePath}: "description" must be a non-empty string`)
   }
-  if (typeof raw.agent !== "string" || !VALID_AGENTS.has(raw.agent)) {
-    throw new Error(`${sourcePath}: "agent" must be one of ${[...VALID_AGENTS].join(", ")}`)
+  if (typeof raw.agent !== "string" || !isValidAgent(raw.agent)) {
+    throw new Error(`${sourcePath}: "agent" must be one of ${[...VALID_AGENTS].join(", ")} (optional :profile)`)
   }
   if (raw.effort !== undefined && (typeof raw.effort !== "string" || !VALID_EFFORT.has(raw.effort))) {
     throw new Error(`${sourcePath}: "effort" must be "low", "medium", or "high"`)
@@ -53,10 +53,10 @@ export function parseTeamCard(tomlText: string, sourcePath: string): Omit<TeamRe
     throw new Error(`${sourcePath}: "disabled" must be a boolean`)
   }
   const command = raw.command !== undefined ? asStringArray(raw.command, "command", sourcePath) : undefined
-  if (command && raw.agent !== "custom") {
+  if (command && baseAgent(raw.agent) !== "custom") {
     throw new Error(`${sourcePath}: "command" is only allowed when agent = "custom"`)
   }
-  if (raw.agent === "custom" && (!command || command.length === 0)) {
+  if (baseAgent(raw.agent) === "custom" && (!command || command.length === 0)) {
     throw new Error(`${sourcePath}: agent = "custom" requires a non-empty "command" array`)
   }
 

@@ -46,13 +46,23 @@ export interface AgentRuntime {
   start(opts: StartSessionOpts): Promise<LiveSession>
 }
 
+export const VALID_AGENTS = new Set(["opencode", "claude", "codex", "gemini", "pi", "grok", "agy", "custom"])
+const PROFILE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
+export const baseAgent = (agent: string): string => agent.split(":", 1)[0]
+export const isValidAgent = (agent: string): boolean => {
+  const i = agent.indexOf(":")
+  return i === -1 ? VALID_AGENTS.has(agent) : VALID_AGENTS.has(agent.slice(0, i)) && PROFILE_RE.test(agent.slice(i + 1))
+}
+
 function defaultAcpCommand(agent: string, custom?: string[]): string[] {
-  if (agent === "custom" && custom?.length) return custom
-  switch (agent) {
+  const harness = baseAgent(agent)
+  if (harness === "custom" && custom?.length) return custom
+  switch (harness) {
     case "opencode": return ["opencode", "acp"]
     case "claude": return ["claude-agent-acp"]
     case "codex": return ["codex-acp"]
     case "agy": return ["agy", "acp"]
+    case "grok": return ["grok", "agent", "stdio"]
     case "gemini": return ["gemini", "--experimental-acp"]
     default: throw new Error(`No ACP adapter configured for agent "${agent}"`)
   }
@@ -117,6 +127,7 @@ export const acpRuntime: AgentRuntime = {
       return bits.length ? ` [partial: ${bits.join(" | ")}]` : ""
     }
     const client: acp.Client = {
+      async extNotification() {},
       async requestPermission(params) {
         const targetPath = extractTargetPath(params.toolCall)
         const operation = toPermissionOp(params.toolCall.kind)
@@ -300,14 +311,15 @@ export function buildOpencodeConfig(
 export function buildHcArgv(
   opts: Pick<StartSessionOpts, "agent" | "cwd" | "model" | "mode" | "allowedRoots" | "command">,
 ): string[] {
-  if (opts.agent === "custom" && opts.command?.length) {
+  const harness = baseAgent(opts.agent)
+  if (harness === "custom" && opts.command?.length) {
     return [...opts.command]
   }
-  if (opts.agent === "opencode") {
+  if (harness === "opencode") {
     const config = buildOpencodeConfig(opts)
     return ["env", `OPENCODE_CONFIG_CONTENT=${JSON.stringify(config)}`, "opencode", "--standalone"]
   }
-  if (opts.agent === "pi") {
+  if (harness === "pi") {
     const argv = ["pi"]
     if (opts.model) {
       const slash = opts.model.indexOf("/")
@@ -319,10 +331,10 @@ export function buildHcArgv(
     }
     return argv
   }
-  if (opts.agent === "claude" || opts.agent === "codex" || opts.agent === "gemini" || opts.agent === "agy" || opts.agent === "grok") {
-    return opts.model ? [opts.agent, "--model", opts.model] : [opts.agent]
+  if (harness === "claude" || harness === "codex" || harness === "gemini" || harness === "agy" || harness === "grok") {
+    return opts.model ? [harness, "--model", opts.model] : [harness]
   }
-  return [opts.agent]
+  return [harness]
 }
 
 export const hcRuntime: AgentRuntime = {
@@ -335,7 +347,7 @@ export const hcRuntime: AgentRuntime = {
     const argv = envPairs.length
       ? (baseArgv[0] === "env" ? ["env", ...envPairs, ...baseArgv.slice(1)] : ["env", ...envPairs, ...baseArgv])
       : baseArgv
-    if (opts.model && opts.agent === "custom") throw new Error(`cannot set model "${opts.model}": a custom command runs as written under --show / --keep`)
+    if (opts.model && baseAgent(opts.agent) === "custom") throw new Error(`cannot set model "${opts.model}": a custom command runs as written under --show / --keep`)
     const raw = run(["run", "--bg", "--json", "--cwd", opts.cwd, "--", ...argv])
     let tid = ""
     try {
@@ -371,6 +383,6 @@ export const hcRuntime: AgentRuntime = {
 }
 
 export function createRuntime(opts: Pick<StartSessionOpts, "agent" | "show" | "keep">): AgentRuntime {
-  if (opts.show || opts.keep || opts.agent === "pi" || opts.agent === "grok") return hcRuntime
+  if (opts.show || opts.keep || baseAgent(opts.agent) === "pi") return hcRuntime
   return acpRuntime
 }

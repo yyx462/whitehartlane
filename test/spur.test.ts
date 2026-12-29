@@ -723,3 +723,86 @@ test("a [spur].type is typed by the fixed vocabulary, and a spur may not be name
     rmSync(repo, { recursive: true, force: true })
   }
 })
+
+test("spur supports heterogeneous per-unit and per-stage agents and fails closed on missing ladders (INV-10)", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-spur-het-"))
+  const store = openStore(":memory:")
+  const prevModels = process.env.WHL_MODELS
+  const modelsPath = join(repo, "models.toml")
+  writeFileSync(modelsPath, [
+    `[agents.opencode]`,
+    `thinking = ["glm-5.4"]`,
+    `simple = ["glm-5.3-flash"]`,
+    `[agents."opencode:minimax"]`,
+    `thinking = ["MiniMax-M4"]`,
+    `simple = ["MiniMax-M3.1-Flash"]`,
+    `[agents.agy]`,
+    `thinking = ["gemini-4-neon-high"]`,
+    `simple = ["gemini-4-neon-low"]`,
+    `[agents.grok]`,
+    `thinking = ["grok-4.7"]`,
+    `simple = ["grok-4.7"]`,
+  ].join("\n"))
+  process.env.WHL_MODELS = modelsPath
+  const seen: Array<{ agent: string; model?: string; factoryAgent: string }> = []
+  const deps = {
+    runtimeFactory: (ropts: { agent: string }) => ({
+      async start(opts: { agent: string; model?: string }) {
+        seen.push({ agent: opts.agent, model: opts.model, factoryAgent: ropts.agent })
+        return {
+          sessionId: `s-${opts.agent}-${seen.length}`,
+          sessionMode: "new" as const,
+          async prompt() { return { text: `from:${opts.agent}:${opts.model}`, stopReason: "end_turn" } },
+          async stop() {},
+        }
+      },
+    }),
+  }
+  try {
+    const spec = parseSpurToml([
+      `[spur]`,
+      `name = "council-het"`,
+      `agent = "opencode"`,
+      `slots = 4`,
+      `[[stage]]`,
+      `id = "proposals"`,
+      `topology = "parallel"`,
+      `units = [`,
+      `  { id = "glm", brief = "GLM" },`,
+      `  { id = "minimax", agent = "opencode:minimax", brief = "MM" },`,
+      `  { id = "neon", agent = "agy", brief = "NEON" },`,
+      `  { id = "grok", agent = "grok", brief = "GROK" },`,
+      `]`,
+      `[[stage]]`,
+      `id = "review"`,
+      `topology = "solo"`,
+      `agent = "grok"`,
+      `depends_on = ["proposals"]`,
+      `brief = "REVIEW"`,
+    ].join("\n"))
+    const res = await runSpur(store, spec, { repo }, deps)
+    assert.equal(res.ok, true, res.reason)
+    assert.deepEqual(res.modelsUsed.sort(), ["MiniMax-M4", "gemini-4-neon-high", "glm-5.4", "grok-4.7"])
+    assert.equal(store.getRun(`${res.runId}-proposals-minimax`)?.agent, "opencode:minimax")
+    assert.equal(store.getRun(`${res.runId}-proposals-neon`)?.agent, "agy")
+    assert.equal(store.getRun(`${res.runId}-proposals-grok`)?.agent, "grok")
+    assert.equal(store.getRun(`${res.runId}-review`)?.agent, "grok")
+    assert.ok(seen.every((s) => s.agent === s.factoryAgent), "runtimeFactory receives each unit's own agent")
+
+    // Missing ladder for a later unit fails closed before starting any stage (INV-10).
+    const beforeStarts = seen.length
+    const missing = await runSpur(store, {
+      ...spec,
+      name: "council-missing",
+      stages: [{ id: "proposals", topology: "parallel", units: [{ id: "a", brief: "ok" }, { id: "b", agent: "claude", brief: "no ladder" }] }],
+    }, { repo }, deps)
+    assert.equal(missing.ok, false)
+    assert.match(missing.reason ?? "", /no \[agents\.claude\] table/)
+    assert.equal(seen.length, beforeStarts, "no worker may start when any unit's ladder is missing")
+  } finally {
+    if (prevModels === undefined) delete process.env.WHL_MODELS
+    else process.env.WHL_MODELS = prevModels
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})

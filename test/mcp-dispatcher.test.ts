@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import test from "node:test"
@@ -406,6 +406,62 @@ test("team_ask accepts ad-hoc role tags (with explicit mode) and <card>:<role> i
       )
     }
   } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test("dispatchTask supports explicit agent override (including :profile) and rejects invalid agent before recording anything", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-dispatch-agent-"))
+  const store = openStore(":memory:")
+  const prevModels = process.env.WHL_MODELS
+  const modelsPath = join(repo, "models.toml")
+  writeFileSync(modelsPath, [
+    `[agents.opencode]`,
+    `thinking = ["glm-5.4"]`,
+    `simple = ["glm-5.3-flash"]`,
+    `[agents."opencode:minimax"]`,
+    `thinking = ["MiniMax-M4"]`,
+    `simple = ["MiniMax-M3.1-Flash"]`,
+    `[agents.agy]`,
+    `thinking = ["gemini-4-neon-high"]`,
+    `simple = ["gemini-4-neon-low"]`,
+    `[agents.grok]`,
+    `thinking = ["grok-4.7"]`,
+    `simple = ["grok-4.7"]`,
+  ].join("\n"))
+  process.env.WHL_MODELS = modelsPath
+  const calls: Array<{ agent: string; model?: string }> = []
+  const deps = {
+    runtimeFactory: () => ({
+      async start(opts: { agent: string; model?: string }) {
+        calls.push({ agent: opts.agent, model: opts.model })
+        return { sessionId: `s-${calls.length}`, sessionMode: "new" as const, async prompt() { return { text: "ok", stopReason: "end_turn" } }, async stop() {} }
+      },
+    }),
+  }
+  try {
+    for (const [to, agent, expectedModel] of [
+      ["neon", "agy", "gemini-4-neon-high"],
+      ["grok", "grok", "grok-4.7"],
+      ["minimax", "opencode:minimax", "MiniMax-M4"],
+    ] as const) {
+      const r = await dispatchTask(store, { to, agent, goal: "Propose", repo, mode: "readonly", wait: true }, deps)
+      assert.equal(r.ok, true, r.reason)
+      assert.equal(store.getRun(r.runId!)?.agent, agent)
+      assert.equal(calls.at(-1)?.agent, agent)
+      assert.equal(calls.at(-1)?.model, expectedModel)
+    }
+
+    const before = { runs: store.listRuns(50).length, messages: store.listMessages(50).length }
+    await assert.rejects(
+      () => dispatchTask(store, { to: "bad", agent: "opencode:BAD", goal: "Fail", repo, mode: "readonly", wait: true }, deps),
+      /Invalid agent "opencode:BAD"/,
+    )
+    assert.deepEqual({ runs: store.listRuns(50).length, messages: store.listMessages(50).length }, before)
+  } finally {
+    if (prevModels === undefined) delete process.env.WHL_MODELS
+    else process.env.WHL_MODELS = prevModels
     store.close()
     rmSync(repo, { recursive: true, force: true })
   }

@@ -80,6 +80,7 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
         goal: z.string().min(1).describe("Self-contained brief: open with invocable @skills if needed, exact files/seams owned, and done criteria"),
         repo: z.string().min(1).describe("Absolute path to the target repo or trunk worktree"),
         cwd: z.string().optional().describe("Explicit working directory (skips worktree allocation if set)"),
+        agent: z.string().optional().describe('Target harness (opencode | agy | grok | claude | codex | gemini | pi | custom) or <harness>:<profile> ladder (e.g. "opencode:minimax")'),
         level: LEVEL,
         model: NO_MODEL,
         mode: z.enum(["readonly", "worktree"]).optional().describe('"worktree" allocates an isolated git/gwt worktree for edits; "readonly" for research'),

@@ -79,7 +79,7 @@ cp models.toml ~/.config/whl/models.toml   # then edit the orders — whl runs n
 | --- | --- |
 | `team_list` | List static Team Cards and live exposed sessions (`kind`, `repo` filters) |
 | `team_expose` | Register a live session on the Blackboard so other agents can discover or consult it |
-| `team_ask` | Dispatch a bounded task (`to`, `goal`, `repo`, `mode`, `files`, `constraints`, `wait`, `hop_count`, `show`, `level`, `job_id`, `job_type`) |
+| `team_ask` | Dispatch a bounded task (`to`, `goal`, `repo`, `agent`, `mode`, `files`, `constraints`, `wait`, `hop_count`, `show`, `level`, `job_id`, `job_type`) |
 | `team_poll` | Supervise one or more async `team_ask` workers (`msg_id` / `msg_ids`, `wait_s`) with live tool activity & stall warnings |
 | `team_abort` | Kill a stalled/off-track worker (`id`, `reason`) while preserving partial progress & worktree |
 | `session_consult` | Query FTS5 knowledge notes first, or run a read-only ACP fork (`acp-fork`) on a pro session |
@@ -96,7 +96,7 @@ cp models.toml ~/.config/whl/models.toml   # then edit the orders — whl runs n
 whl mcp                                  # Start stdio MCP server
 whl teams                                # Sync and list static + live teams
 whl models                               # Print the model ladders whl may use (per agent: thinking, simple)
-whl ask <team> "<goal>" [--repo <dir>] [--mode readonly|worktree] [--level thinking|simple] [--file <p>...] [--job <id>] [--type solo|partners|seminar|gantt|pr-review|custom] [--show] [--async]
+whl ask <team> "<goal>" [--repo <dir>] [--agent <a>] [--mode readonly|worktree] [--level thinking|simple] [--file <p>...] [--job <id>] [--type solo|partners|seminar|gantt|pr-review|custom] [--show] [--async]
 whl consult <team> "<question>" [--skip-cache]
 whl spur <file.toml> [--repo <dir>] [--level thinking|simple] [--effort low|medium|high] [--max-rounds N] [--slots N]
 whl review [--repo <dir>] [--base <ref>] [--agent <a>] [--level thinking|simple] [--effort low|medium|high|auto] [--max-rounds N]
@@ -142,6 +142,7 @@ simple    = ["zhipuai-coding-plan/glm-5.3-flash", "zai-coding-plan/glm-5.3-flash
 ```
 
 - **Levels:** `thinking` for large models, `simple` for small ones. Default: `simple` when `effort = "low"`, else `thinking`. A caller may pin one — `--level`, the `level` argument of `team_ask` / `spur_run` / `pr_review`, `[spur].level`, a Team Card's `level`, or per `[[stage]]` / unit / member (the most specific wins).
+- **Harnesses & profiles:** `grok` (`grok agent stdio`) and `agy` (`agy acp`) run natively over ACP like `opencode`. Multiple model ladders for one harness use `<harness>:<profile>` tables (e.g. `[agents."opencode:minimax"]`) and can be selected per `team_ask` / `whl ask` (`agent` / `--agent`) or per spur `[[stage]]`, unit, or member.
 - **The walk:** a rung that fails to start, or whose prompt dies (timeout, provider error), is skipped for the next rung of the same level; every skip is a `model_fallback` event and every start a `model` event (model, level, session id) on the Blackboard. A restarted session meets its brief again before the retried prompt.
 - **The model is really set, or the rung fails:** over ACP whl sets it with `session/set_config_option` (falling back to `session/set_model`); an id the agent rejects is a failed rung, and an agent that offers neither call never starts a session. A custom command under `--show` / `--keep` runs as written, so it cannot take a ladder model and is refused.
 - **Honest exhaustion:** when every rung fails the run fails with a reason that lists them all (`… — see: whl models`). A result carries `modelsUsed`.

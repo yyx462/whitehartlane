@@ -23,6 +23,12 @@ test("teams parser validates fields, refuses unknown keys (INV-2), and syncs to 
       /"level": whl refuses direct model ids/,
     )
     assert.equal(parseTeamCard(`name = "agy-team"\ndescription = "x"\nagent = "agy"\nlevel = "simple"\n`, "agy.toml").level, "simple")
+    assert.equal(parseTeamCard(`name = "mm-team"\ndescription = "x"\nagent = "opencode:minimax"\n`, "mm.toml").agent, "opencode:minimax")
+    assert.equal(parseTeamCard(`name = "grok-team"\ndescription = "x"\nagent = "grok"\n`, "grok.toml").agent, "grok")
+    assert.throws(
+      () => parseTeamCard(`name = "bad-prof"\ndescription = "x"\nagent = "opencode:BadProfile"\n`, "badp.toml"),
+      /"agent" must be one of/,
+    )
     assert.throws(
       () => parseTeamCard(`name = "BadName"\ndescription = "x"\nagent = "claude"\n`, "bad2.toml"),
       /"name" must match/,
