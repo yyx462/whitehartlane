@@ -53,9 +53,9 @@ test("validateJobId refuses a generic slug and any extra reserved names (Team Ca
 })
 
 test("a job is typed by the fixed vocabulary; history is reserved for rows written before types existed", () => {
-  assert.deepEqual(JOB_TYPES, ["solo", "partners", "seminar", "gantt", "pr-review", "custom", "history"])
+  assert.deepEqual(JOB_TYPES, ["solo", "partners", "seminar", "council", "gantt", "pr-review", "custom", "history"])
   assert.equal(validateJobType(undefined, "--type"), undefined, "no type is a caller decision to make later, not an error")
-  for (const t of ["solo", "partners", "seminar", "gantt", "pr-review", "custom"]) assert.equal(validateJobType(t, "--type"), t)
+  for (const t of ["solo", "partners", "seminar", "council", "gantt", "pr-review", "custom"]) assert.equal(validateJobType(t, "--type"), t)
   for (const bad of ["history", "solo ", "review", "", 3, null]) {
     assert.throws(() => validateJobType(bad, "--type"), /--type: /, String(bad))
   }

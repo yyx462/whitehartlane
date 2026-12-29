@@ -79,7 +79,7 @@ async function main() {
     }
     if (cmd === "ask") {
       const [, to, goal, ...rest] = args
-      if (!to || !goal) return usageError("Usage: whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--agent <a>] [--level thinking|simple] [--mode readonly|worktree] [--file <p>...] [--job <id>] [--type solo|partners|seminar|gantt|pr-review|custom] [--show] [--keep] [--async]")
+      if (!to || !goal) return usageError("Usage: whl ask <team> <goal> [--repo <dir>] [--cwd <dir>] [--agent <a>] [--level thinking|simple] [--mode readonly|worktree] [--file <p>...] [--job <id>] [--type solo|partners|seminar|council|gantt|pr-review|custom] [--show] [--keep] [--async]")
       const cwdOpt = takeOpt(rest, "--cwd")
       const res = await dispatchTask(store, {
         to,
