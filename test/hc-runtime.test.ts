@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { buildHcArgv, buildOpencodeConfig, createRuntime, hcRuntime } from "../src/runtime.ts"
+import { acpRuntime, buildHcArgv, buildOpencodeConfig, createRuntime, hcRuntime, isValidAgent } from "../src/runtime.ts"
 
 function expectedOpencodeArgv(opts: { cwd: string; model?: string; mode: "readonly" | "worktree"; allowedRoots: string[] }): string[] {
   return ["env", `OPENCODE_CONFIG_CONTENT=${JSON.stringify(buildOpencodeConfig(opts))}`, "opencode", "--standalone"]
@@ -11,6 +11,21 @@ function expectedOpencodeArgv(opts: { cwd: string; model?: string; mode: "readon
 test("createRuntime selects hcRuntime when show or keep is set", () => {
   assert.equal(createRuntime({ agent: "opencode", show: true }), hcRuntime)
   assert.equal(createRuntime({ agent: "opencode", keep: true }), hcRuntime)
+  assert.equal(createRuntime({ agent: "grok" }), acpRuntime)
+  assert.equal(createRuntime({ agent: "agy" }), acpRuntime)
+  assert.equal(createRuntime({ agent: "opencode:minimax" }), acpRuntime)
+  assert.equal(createRuntime({ agent: "grok", show: true }), hcRuntime)
+  assert.equal(createRuntime({ agent: "pi" }), hcRuntime)
+  assert.equal(createRuntime({ agent: "pi:alt" }), hcRuntime)
+})
+
+test("isValidAgent accepts harnesses and <harness>:<profile> and rejects invalid names", () => {
+  for (const ok of ["opencode", "agy", "grok", "opencode:minimax", "agy:helium", "grok:fast"]) {
+    assert.equal(isValidAgent(ok), true, ok)
+  }
+  for (const bad of ["bogus", "opencode:", "opencode:BAD", "opencode:a:b", ":minimax"]) {
+    assert.equal(isValidAgent(bad), false, bad)
+  }
 })
 
 test("hcRuntime leaves child terminal open on stop when keep is true", async () => {
@@ -218,6 +233,13 @@ test("buildHcArgv formats model flags cleanly across pi, claude, codex, gemini, 
     buildHcArgv({ agent: "grok", cwd: "/tmp", model: "grok-4.7", mode: "readonly", allowedRoots: [] }),
     ["grok", "--model", "grok-4.7"],
   )
+  assert.deepEqual(
+    buildHcArgv({ agent: "agy:helium", cwd: "/tmp", model: "gemini-helium-high", mode: "readonly", allowedRoots: [] }),
+    ["agy", "--model", "gemini-helium-high"],
+  )
+  const mmArgv = buildHcArgv({ agent: "opencode:minimax", cwd: "/tmp", model: "minimax-cn-coding-plan/MiniMax-M4", mode: "readonly", allowedRoots: [] })
+  assert.equal(mmArgv[2], "opencode")
+  assert.equal(mmArgv[3], "--standalone")
 
   assert.deepEqual(
     buildHcArgv({ agent: "custom", cwd: "/tmp", command: ["my-agent", "--fast"], mode: "readonly", allowedRoots: [] }),

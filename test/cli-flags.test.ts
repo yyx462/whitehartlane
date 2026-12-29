@@ -74,7 +74,7 @@ test("whl commands refuse unknown flags with a usage error and record no run", (
       assert.equal(r.status, 0, `${args.join(" ")} exited ${r.status}: ${r.stderr}`)
     }
 
-    const valued = run(["ask", "worker", "ship it", "--file", "a.ts", "--file", "b.ts", "--repo", repo], env, repo)
+    const valued = run(["ask", "worker", "ship it", "--agent", "agy", "--file", "a.ts", "--file", "b.ts", "--repo", repo], env, repo)
     assert.notEqual(valued.status, 2, `known valued/repeated flags were refused: ${valued.stderr}`)
   } finally {
     rmSync(home, { recursive: true, force: true })

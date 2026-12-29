@@ -19,14 +19,26 @@ simple = [
   "zhipuai-coding-plan/glm-5.3",  # one step up when every flash rung is down
 ]
 
+[agents."opencode:minimax"]
+thinking = ["minimax-cn-coding-plan/MiniMax-M4", "opencode-go/minimax-m4"]
+simple = ["minimax-cn-coding-plan/MiniMax-M3.1-Flash", "opencode-go/minimax-m3.1-flash"]
+
 [agents.pi]
 thinking = ["zai-coding-cn/glm-5.4", "anthropic/claude-sonnet-5-5", "xai/grok-4.7"]
 simple = ["zai-coding-cn/glm-5.3-flash", "anthropic/claude-haiku-5-5", "xai/grok-4.3"]
 
 [agents.agy]
-# neon / carbon / hydrogen tiers are a guess — reorder once a dry run tells you which is the heavy model
-thinking = ["gemini-4-carbon-high", "claude-opus-5-5-high", "gemini-4-neon-high"]
-simple = ["gemini-4-neon-low", "claude-sonnet-5-5-low"]
+thinking = [
+  "gemini-4-neon-high",
+  "gemini-helium-high",
+  "claude-opus-5-5-high",
+  "claude-sonnet-5-5-high",
+]
+simple = [
+  "gemini-4-neon-low",
+  "gemini-helium-low",
+  "claude-sonnet-5-5-low",
+]
 
 [agents.codex]
 thinking = ["gpt-6-luna", "gpt-5.6-luna"]
@@ -37,9 +49,8 @@ thinking = ["opus", "sonnet"]
 simple = ["haiku", "sonnet"]
 
 [agents.grok]
-# `grok models` lists what this login may use; on the machine this seed was written that was grok-4.7 alone
-thinking = ["grok-4.7"]
-simple = ["grok-4.7"]
+thinking = ["grok-4.7", "grok-4.6"]
+simple = ["grok-4.7", "grok-4.6"]
 
 [agents.custom]
 # applied over ACP only; with --show / --keep a custom command runs exactly as written
