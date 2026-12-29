@@ -89,7 +89,7 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
         expected_output: z.string().optional().describe("Exact artifact/summary format expected back"),
         wait: z.boolean().optional().describe("Set false for parallel swarm fan-out (returns msgId immediately; supervise with team_poll)"),
         job_id: z.string().optional().describe("Group this run with related runs under one job on the Blackboard: YYYYMMDD-HHMMSS-<slug>, slug 3..24 kebab chars that says what the job does (not worker/test/a Team Card name). Omitted: minted from the goal"),
-        job_type: z.enum(JOB_TYPES).optional().describe('Kind of job: "solo" (default when job_id is omitted), "custom" (default when you pass job_id), "partners", "seminar", "gantt", "pr-review"'),
+        job_type: z.enum(JOB_TYPES).optional().describe('Kind of job: "solo" (default when job_id is omitted), "custom" (default when you pass job_id), "partners", "seminar", "council", "gantt", "pr-review"'),
         hop_count: z.number().int().min(1).optional(),
         show: z.boolean().optional().describe("Orca PTY mode in Herdr (human takeover only; leave false for programmatic swarms)"),
         keep: z.boolean().optional().describe("Keep Orca PTY tab open after completion"),
@@ -219,7 +219,7 @@ export function createWhlMcpServer(store: Store, deps: DispatchDeps & ConsultDep
     deadline_s: z.number().int().min(10).default(600),
     mode: z.enum(["readonly", "worktree"]).default("readonly"),
     roots: z.array(z.string()).default([]),
-    type: z.enum(JOB_TYPES).optional().describe('Kind of job this spur is: "gantt", "partners", "seminar", "solo", "custom" (default); a review run is always "pr-review"'),
+    type: z.enum(JOB_TYPES).optional().describe('Kind of job this spur is: "gantt", "partners", "seminar", "council", "solo", "custom" (default); a review run is always "pr-review"'),
     stages: z.array(z.record(z.unknown())).min(1).describe('Array of stages: {id, topology:"gate"|"solo"|"parallel"|"exchange", depends_on?, run|brief|units|members, preamble?, check?}'),
   }).passthrough().optional().describe("Inline SpurSpec (use when no spur_path TOML exists); parallel + mode='worktree' isolates each unit in its own worktree")
 

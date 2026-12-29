@@ -1,6 +1,6 @@
 // The one owner of the job vocabulary (INV-3): what a job may be called and typed.
 const pad = (n: number) => String(n).padStart(2, "0")
-export const JOB_TYPES = ["solo", "partners", "seminar", "gantt", "pr-review", "custom", "history"] as const
+export const JOB_TYPES = ["solo", "partners", "seminar", "council", "gantt", "pr-review", "custom", "history"] as const
 export type JobType = (typeof JOB_TYPES)[number]
 /** Generic words that say nothing about a job — a slug must say what the job does. */
 export const BANNED_SLUGS = new Set(["worker", "research", "reviewer", "test", "job", "task", "spur", "default", "history"])

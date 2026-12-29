@@ -142,7 +142,7 @@ test("whl ask refuses a job_id that is not YYYYMMDD-HHMMSS-<slug> or wears a gen
       store.close()
     }
     const help = run(["ask", "worker", "ship it", "--help"], env, repo)
-    assert.match(help.stdout, /\[--job <id>\] \[--type solo\|partners\|seminar\|gantt\|pr-review\|custom\]/, "usage names both flags")
+    assert.match(help.stdout, /\[--job <id>\] \[--type solo\|partners\|seminar\|council\|gantt\|pr-review\|custom\]/, "usage names both flags")
   } finally {
     rmSync(home, { recursive: true, force: true })
     rmSync(repo, { recursive: true, force: true })
