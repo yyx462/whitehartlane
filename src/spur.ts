@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { parse as parseToml } from "smol-toml"
 import { isReservedSlug, mintJobId, validateJobType, type JobType } from "./jobs.ts"
+import { summarizeRunHealth } from "./dispatcher.ts"
 import { agentLadders, asLevel, defaultLevel, ladderWorker, refuseDirectModels, type Level } from "./models.ts"
 import { createRuntime, isValidAgent, VALID_AGENTS, type AgentRuntime, type StartSessionOpts } from "./runtime.ts"
 import type { EffortLevel, RunMode, Store } from "./store.ts"
@@ -12,6 +13,7 @@ import { allocateWorktree, type WorktreeAllocation } from "./worktree.ts"
 
 export type SpurUnit = { id: string; brief: string; agent?: string; level?: Level; min_effort?: EffortLevel }
 export type SpurMember = { name: string; brief: string; agent?: string; initiates?: boolean; level?: Level }
+export type RelativeDeadline = { inspect: number; abort: number }
 type StageBase = { id: string; agent?: string; depends_on?: string[]; check?: string }
 export type SpurStage =
   | (StageBase & { topology: "gate"; run: string })
@@ -21,13 +23,14 @@ export type SpurStage =
 
 export type SpurSpec = {
   name: string; agent: string; level?: Level; effort: EffortLevel; max_rounds: number
-  slots: number; deadline_s: number; mode: RunMode; roots: string[]; command?: string[]; type?: JobType; stages: SpurStage[]
+  slots: number; deadline_s: number; mode: RunMode; roots: string[]; command?: string[]; type?: JobType
+  relative_deadline?: RelativeDeadline; stages: SpurStage[]
 }
 export type SpurRunOpts = {
   repo: string; level?: Level; effort?: EffortLevel; max_rounds?: number; slots?: number
   deadline_s?: number; env?: Record<string, string>; runDir?: string; runKind?: string; team?: string
 }
-export type StageResult = { id: string; topology: string; ok: boolean; outputs: Record<string, string>; worktrees?: Record<string, { worktree: string; branch?: string }>; reason?: string }
+export type StageResult = { id: string; topology: string; ok: boolean; outputs: Record<string, string>; worktrees?: Record<string, { worktree: string; branch?: string }>; reason?: string; cut?: string[]; inspected?: string[] }
 export type SpurResult = {
   ok: boolean; runId: string; jobId: string; status: "done" | "failed"; effort: EffortLevel
   modelsUsed: string[]; stages: StageResult[]; outputs: Record<string, string>; reason?: string
@@ -39,13 +42,23 @@ export type SpurDeps = {
 }
 
 const EFFORT_RANK: Record<EffortLevel, number> = { low: 1, medium: 2, high: 3 }
-const ALLOWED_TOP = new Set(["name", "agent", "level", "effort", "max_rounds", "slots", "deadline_s", "mode", "roots", "command", "type"])
+const ALLOWED_TOP = new Set(["name", "agent", "level", "effort", "max_rounds", "slots", "deadline_s", "mode", "roots", "command", "type", "relative_deadline"])
 const ALLOWED_STAGE = new Set(["id", "topology", "run", "brief", "preamble", "units", "members", "max_turns", "check", "agent", "level", "depends_on"])
 
 function parseDependsOn(raw: unknown, ctx: string): string[] | undefined {
   if (raw === undefined) return undefined
   if (!Array.isArray(raw) || raw.some((d) => typeof d !== "string" || !d.trim())) throw new Error(`${ctx}: depends_on must be an array of non-empty strings`)
   return raw.map((d) => d.trim())
+}
+
+// "inspect/abort" as multiples of T, the median landing time of the landed majority.
+function parseRelativeDeadline(raw: unknown, ctx: string): RelativeDeadline | undefined {
+  if (raw === undefined) return undefined
+  const m = typeof raw === "string" ? /^(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)$/.exec(raw.trim()) : null
+  if (!m) throw new Error(`${ctx}: relative_deadline must be "inspect/abort", e.g. "3/6" (got ${JSON.stringify(raw)})`)
+  const inspect = Number(m[1]), abort = Number(m[2])
+  if (!(inspect >= 1 && abort > inspect)) throw new Error(`${ctx}: relative_deadline needs 1 <= inspect < abort (got "${raw}")`)
+  return { inspect, abort }
 }
 
 function validateStages(stages: SpurStage[], ctx = "spec"): boolean {
@@ -130,7 +143,8 @@ export function parseSpurToml(tomlText: string, source = "spur.toml"): SpurSpec 
     max_rounds: (hdr.max_rounds as number) ?? 2, slots: (hdr.slots as number) ?? 3,
     deadline_s: (hdr.deadline_s as number) ?? 600, mode: (hdr.mode as RunMode) ?? "readonly",
     roots: (hdr.roots as string[]) ?? [], command: hdr.command as string[] | undefined,
-    type: validateJobType(hdr.type, `${source} [spur].type`), stages,
+    type: validateJobType(hdr.type, `${source} [spur].type`),
+    relative_deadline: parseRelativeDeadline(hdr.relative_deadline, `${source} [spur].relative_deadline`), stages,
   }
 }
 
@@ -230,6 +244,10 @@ export async function runSpur(
   const modelsUsed = new Set<string>()
   const stageKnowledgeIds = new Map<string, string>()
   const stageLastRunId = new Map<string, string>()
+  // Seats the relative clock stopped: shouldStop keeps the ladder from walking to a fallback
+  // rung once a seat is cut; live lets the clock stop a unit's worker while its prompt is pending.
+  const cutIds = new Set<string>()
+  const live = new Map<string, ReturnType<typeof ladderWorker>>()
 
   const openWorker = (stageId: string, unitId: string, brief: string, pin?: Level, unitCwd = repo, injectedKids?: string[], unitAgent?: string) => {
     const agent = unitAgent ?? spec.agent
@@ -253,12 +271,13 @@ export async function runSpur(
         store.appendEvent(runId, k, { stageId, unitId, ...(p as object) })
         store.appendEvent(id, k, p)
       },
-    }, laddersByAgent.get(agent)![level], level)
-    return { worker, settle: (err?: unknown) => store.updateRun(id, { status: err ? "failed" : "done", summary: (err ? (err as Error).message : `${stageId}.${unitId} done`).slice(0, 500) }) }
+    }, laddersByAgent.get(agent)![level], level, () => cutIds.has(id))
+    live.set(id, worker)
+    return { id, worker, settle: (err?: unknown) => store.updateRun(id, { status: err ? "failed" : "done", summary: (err ? (err as Error).message : `${stageId}.${unitId} done`).slice(0, 500) }) }
   }
 
   const runWorkerAndCheck = async (stageId: string, unitId: string, brief: string, check?: string, level?: Level, unitCwd = repo, injectedKids?: string[], unitAgent?: string) => {
-    const { worker, settle } = openWorker(stageId, unitId, brief, level, unitCwd, injectedKids, unitAgent)
+    const { id, worker, settle } = openWorker(stageId, unitId, brief, level, unitCwd, injectedKids, unitAgent)
     try {
       let res = await worker.prompt(brief)
       const outPath = join(runDir, `${stageId}-${unitId}.txt`)
@@ -276,6 +295,7 @@ export async function runSpur(
       }
       settle(); return { ok: true, text: res.text }
     } catch (err) { settle(err); throw err } finally {
+      live.delete(id)
       await worker.stop()
     }
   }
@@ -312,7 +332,42 @@ export async function runSpur(
         const active = stage.units.filter((u) => EFFORT_RANK[u.min_effort ?? "low"] <= EFFORT_RANK[effort])
         const unitWorktrees: Record<string, { worktree: string; branch?: string }> = {}
         const preamble = withPrefix(prefix, stage.preamble)
-        const outcomes = await mapPool(active, slots, async (u) => {
+        // Relative clock (opt-in, three seats or more): seats on one brief should cost alike. T is
+        // the median landing time of the landed majority; a seat still running at inspect × T gets
+        // its trail recorded, at abort × T it is stopped and rides on as a partial, not a failure
+        // (receipt 2026-12-31, council diff-display-rule: 74 s, 50 s, and 838 s with zero output).
+        const rd = spec.relative_deadline && active.length >= 3 ? spec.relative_deadline : undefined
+        const unitRunId = (unitId: string) => `${runId}-${stage.id}-${unitId}`
+        const started = new Map<string, number>()
+        const landed: number[] = []
+        const marks = new Map<string, string>()
+        const cuts = new Map<string, string>()
+        const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor((s.length - 1) / 2)] }
+        const trail = (unitId: string) => {
+          const h = summarizeRunHealth(store, unitRunId(unitId))
+          return [h?.last_tool ?? h?.last_phase, h?.last_preview].filter(Boolean).join(" | ") || "(no activity yet)"
+        }
+        let tick: ReturnType<typeof setInterval> | undefined
+        if (rd) tick = setInterval(() => {
+          if (landed.length < Math.ceil(active.length / 2)) return
+          const T = median(landed)
+          const now = Date.now()
+          for (const [unitId, t0] of started) {
+            if (cuts.has(unitId)) continue
+            const elapsed = now - t0
+            const ratio = (elapsed / T).toFixed(1)
+            if (elapsed >= rd.abort * T) {
+              cuts.set(unitId, `cut at ${ratio} × T (T = ${Math.round(T)} ms) — last: ${trail(unitId)}`)
+              cutIds.add(unitRunId(unitId))
+              store.appendEvent(runId, "relative_abort", { stageId: stage.id, unitId, elapsed_ms: elapsed, t_ms: T })
+              void live.get(unitRunId(unitId))?.stop()
+            } else if (!marks.has(unitId) && elapsed >= rd.inspect * T) {
+              marks.set(unitId, `inspected at ${ratio} × T — last: ${trail(unitId)}`)
+              store.appendEvent(runId, "relative_inspect", { stageId: stage.id, unitId, elapsed_ms: elapsed, t_ms: T })
+            }
+          }
+        }, 100)
+        const outcomes = await mapPool(active, slots, async (u): Promise<{ id: string; ok: boolean; text: string; error?: string; cut?: string; inspected?: string }> => {
           const brief = preamble ? `${preamble}\n\n${u.brief}` : u.brief
           let unitCwd = repo
           if (spec.mode === "worktree") {
@@ -323,23 +378,35 @@ export async function runSpur(
               store.appendEvent(runId, "unit_worktree", { stageId: stage.id, unitId: u.id, worktree: alloc.cwd, branch: alloc.branch })
             }
           }
+          started.set(u.id, Date.now())
           try {
             const w = await runWorkerAndCheck(stage.id, u.id, brief, stage.check, u.level ?? stage.level, unitCwd, injectedKids, u.agent ?? stage.agent)
-            return { id: u.id, ok: true, text: w.text }
+            if (rd) landed.push(Date.now() - started.get(u.id)!)
+            return { id: u.id, ok: true, text: w.text, inspected: rd ? marks.get(u.id) : undefined }
           } catch (err) {
+            if (rd && cuts.has(u.id)) {
+              store.updateRun(unitRunId(u.id), { summary: cuts.get(u.id)!.slice(0, 500) })
+              return { id: u.id, ok: false, text: "", cut: cuts.get(u.id)! }
+            }
             return { id: u.id, ok: false, text: "", error: (err as Error).message }
           }
-        })
+        }).finally(() => { if (tick) clearInterval(tick) })
         const outputs: Record<string, string> = {}
         const errs: string[] = []
+        const cut: string[] = []
+        const late: string[] = []
         for (const o of outcomes) {
+          if (o.cut) { cut.push(`[${o.id}] ${o.cut}`); continue }
           outputs[o.id] = o.text
           allOutputs[`${stage.id}.${o.id}`] = o.text
           if (!o.ok) errs.push(`${o.id}: ${o.error}`)
+          else if (o.inspected) late.push(`[${o.id}] landed; ${o.inspected}`)
         }
         const ok = errs.length === 0
         summary = Object.entries(outputs).map(([k, v]) => `[${k}]\n${v}`).join("\n\n")
-        stageResults.push({ id: stage.id, topology: "parallel", ok, outputs, ...(Object.keys(unitWorktrees).length ? { worktrees: unitWorktrees } : {}), reason: ok ? undefined : errs.join("; ") })
+        const notes = [...late, ...cut.map((c) => `${c} — a partial, not a proposal: check whether the landed ones skipped what it was doing`)]
+        if (notes.length) summary += `\n\n## Relative clock (T = median landing time of the landed majority)\n${notes.map((n) => `- ${n}`).join("\n")}`
+        stageResults.push({ id: stage.id, topology: "parallel", ok, outputs, ...(cut.length ? { cut } : {}), ...(late.length ? { inspected: late } : {}), ...(Object.keys(unitWorktrees).length ? { worktrees: unitWorktrees } : {}), reason: ok ? undefined : errs.join("; ") })
         if (!ok) throw new Error(`parallel "${stage.id}" failed: ${errs.join("; ")}`)
       } else if (stage.topology === "exchange") {
         const sessions = new Map<string, ReturnType<typeof openWorker>>()
