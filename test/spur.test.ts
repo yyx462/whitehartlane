@@ -806,3 +806,99 @@ test("spur supports heterogeneous per-unit and per-stage agents and fails closed
     rmSync(repo, { recursive: true, force: true })
   }
 })
+
+// Relative clock (receipt 2026-12-31, council diff-display-rule: seats at 74 s and 50 s, a third at
+// 838 s with zero output). Seats on one brief should cost alike: T = median landing time of the
+// landed majority; at inspect × T the runner's trail is recorded, at abort × T it is stopped and
+// rides on as a partial, not a failure. The fake's stop() ends the pending prompt the way the real
+// runtime does (child exit → reject) — and a cut seat must not walk to a fallback rung.
+function clockRuntime(fastMs: number, lateMs: number, rejections: string[]) {
+  const pending = new Map<string, () => void>()
+  const runtime: AgentRuntime = {
+    async start(o) {
+      const slow = /\bslow\b/.test(o.brief)
+      const late = /\blate\b/.test(o.brief)
+      o.onEvent?.("init", { pid: slow ? 7 : 8 })
+      return {
+        sessionId: `ses-${slow ? "slow" : late ? "late" : "fast"}`, sessionMode: "new",
+        async prompt(text) {
+          o.onEvent?.("session_update", { kind: "tool_call", title: `read ${slow ? "check_skill_shape.py" : text.slice(0, 8)}` })
+          o.onEvent?.("session_update", { kind: "agent_thought_chunk", preview: slow ? "the file is exactly 120 lines" : "quick" })
+          if (slow) return new Promise<never>((_, reject) => pending.set(o.brief, () => { rejections.push("rejected"); reject(new Error("ACP agent exited (SIGTERM)")) }))
+          await new Promise((r) => setTimeout(r, late ? lateMs : fastMs))
+          return { text: `done ${slow ? "slow" : late ? "late" : "fast"}`, stopReason: "end_turn" }
+        },
+        async stop() { const r = pending.get(o.brief); pending.delete(o.brief); r?.() },
+      }
+    },
+  }
+  return runtime
+}
+const seats = (...units: string[]) => ({ ...SOLO, name: "clock", slots: 3, relative_deadline: { inspect: 3, abort: 6 }, stages: [{ id: "seats", topology: "parallel" as const, units: units.map((u) => ({ id: u, brief: u })) }] })
+
+test("relative clock: two fast seats set T; a seat still running at abort × T is cut and rides on as a partial, not a failure", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-spur-clock-"))
+  const store = openStore(":memory:")
+  try {
+    const rejections: string[] = []
+    const t0 = Date.now()
+    const res = await runSpur(store, seats("a", "b", "slow"), { repo }, { runtimeFactory: () => clockRuntime(100, 0, rejections) })
+    assert.equal(res.ok, true, res.reason)
+    assert.ok(Date.now() - t0 < 3000, `the cut lands at 6 × T, not at the ${SOLO.deadline_s} s ceiling (${Date.now() - t0} ms)`)
+    const stage = res.stages[0]
+    assert.deepEqual(Object.keys(stage.outputs), ["a", "b"], "the landed proposals flow on")
+    assert.equal(stage.cut?.length, 1)
+    assert.match(stage.cut![0], /cut at [6-9]\.\d × T \(T = \d+ ms\) — last: read check_skill_shape\.py \| the file is exactly 120 lines/)
+    assert.deepEqual(rejections, ["rejected"], "the cut seat's prompt is rejected once — the ladder never walks to a fallback rung")
+    assert.equal(res.stages[0].inspected, undefined, "a cut seat is reported as cut, not as inspected")
+    const cutRow = store.getRun(`${res.runId}-seats-slow`)
+    assert.equal(cutRow?.status, "failed", "the cut seat's own row says it did not finish")
+    assert.match(cutRow?.summary ?? "", /^cut at .* × T/, "and names the clock, not a provider error")
+    const kinds = store.listEvents(res.runId).map((e) => e.kind)
+    assert.ok(kinds.includes("relative_inspect") && kinds.indexOf("relative_inspect") < kinds.indexOf("relative_abort"), "inspect is recorded before the cut")
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test("relative clock: a seat that lands between inspect and abort keeps its proposal and carries its trail", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-spur-clock-late-"))
+  const store = openStore(":memory:")
+  try {
+    const res = await runSpur(store, seats("a", "b", "late"), { repo }, { runtimeFactory: () => clockRuntime(100, 450, []) })
+    assert.equal(res.ok, true, res.reason)
+    assert.deepEqual(Object.keys(res.stages[0].outputs), ["a", "b", "late"], "a late lander is a proposal, not a cut")
+    assert.equal(res.stages[0].cut, undefined)
+    assert.equal(res.stages[0].inspected?.length, 1, "its trail at inspect × T is kept for the critic")
+    assert.match(res.stages[0].inspected![0], /\[late\] landed; inspected at [3-5]\.\d × T — last: read late/)
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test("relative clock: inert under three seats and off without the key — a failing unit still fails the stage", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "whl-spur-clock-off-"))
+  const store = openStore(":memory:")
+  try {
+    const two = await runSpur(store, { ...UNITS, name: "clock2", relative_deadline: { inspect: 3, abort: 6 } }, { repo }, { runtimeFactory: () => boardRuntime({ fail: "ui" }).runtime })
+    assert.equal(two.ok, false, "two seats cannot form a majority: the key is inert and the failure stands")
+    const { relative_deadline: _ignored, ...bare } = seats("api", "ui", "extra")
+    const three = await runSpur(store, { ...bare, name: "clock3" }, { repo }, { runtimeFactory: () => boardRuntime({ fail: "ui" }).runtime })
+    assert.equal(three.ok, false, "without the key nothing changes")
+    const keyed = await runSpur(store, { ...seats("api", "ui", "extra"), name: "clock4" }, { repo }, { runtimeFactory: () => boardRuntime({ fail: "ui" }).runtime })
+    assert.equal(keyed.ok, false, "a real failure is never masked as a cut")
+    assert.equal(keyed.stages[0].cut, undefined)
+  } finally {
+    store.close()
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test("relative_deadline parses as inspect/abort and refuses an abort that does not exceed inspect", () => {
+  const toml = (v: string) => `[spur]\nname = "rd"\nrelative_deadline = "${v}"\n[[stage]]\nid = "s"\ntopology = "solo"\nbrief = "hi"\n`
+  assert.deepEqual(parseSpurToml(toml("3/6")).relative_deadline, { inspect: 3, abort: 6 })
+  assert.throws(() => parseSpurToml(toml("6/3")), /1 <= inspect < abort/)
+  assert.throws(() => parseSpurToml(toml("soon")), /must be "inspect\/abort"/)
+})
